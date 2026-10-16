@@ -807,7 +807,157 @@ follow-up would compare CAISO's own load reports with storage dispatch data.
     return c
 
 
-LESSONS = {"01": ("01_reservoir.ipynb", lesson_01), "02": ("02_bloom.ipynb", lesson_02), "03": ("03_frequent.ipynb", lesson_03), "04": ("04_decompose.ipynb", lesson_04), "05": ("05_similarity.ipynb", lesson_05)}
+def lesson_07():
+    c = []
+    md = lambda s: c.append(nbf.v4.new_markdown_cell(s.strip()))  # noqa: E731
+    code = lambda s: c.append(nbf.v4.new_code_cell(s.strip()))  # noqa: E731
+
+    md("""
+# 7 · N-grams: the "grammar" of grid days
+
+**The idea:** predict the next symbol from the previous *n − 1*. A bigram (n = 2) remembers one step
+back, a trigram two. Probabilities come from counts:
+
+&nbsp;&nbsp;&nbsp;&nbsp;P(tomorrow = w | today = v) = count(v → w) / count(v)
+
+That's the **Markov assumption**: only the recent past matters. It's how phone keyboards suggested the
+next word before neural networks.
+
+**Smoothing:** a combination never seen in training would get probability 0, and one zero makes the
+whole test score infinitely bad.
+- **Add-k** (Laplace when k = 1): pretend everything was seen k extra times. Simple, but with many
+  possible symbols it hands too much probability to things that never happen.
+- **Kneser–Ney:** take a small discount off every seen count and give it to a shorter-context model.
+  The shorter model asks "how many *different* contexts does this symbol follow?" rather than "how often
+  is it seen?".
+
+**Perplexity** = exp(−average log-probability of what actually came next) on held-out data: the
+model's *effective number of equally likely choices* per step. Lower is better; the number of
+possible symbols is the know-nothing ceiling.
+
+**From curves to symbols: SAX.** Z-normalise a day's 24-hour curve, average it over 4 six-hour chunks,
+and give each chunk a letter (a = low, b = middle, c = high), with cut-offs chosen so each letter is
+equally likely. A day becomes a 4-letter word like `aacc` (low night and morning, high afternoon and
+evening). There are 3⁴ = 81 possible words.
+
+📖 Jurafsky & Martin (2008) ch. 4 (smoothing, perplexity); Aggarwal ch. 14 (SAX).
+""")
+    code("""
+%matplotlib inline
+import itertools, math, numpy as np, pandas as pd
+from collections import Counter
+from matplotlib.figure import Figure
+from gridmining import decompose, eia, forecast as fc, ngram, plot, sax
+plot.style()
+VOCAB = ["".join(p) for p in itertools.product("abc", repeat=4)]
+""")
+    md("""
+## 2 · Check it against a known answer
+
+Generate 50,000 symbols from a Markov chain whose transition probabilities we chose. A bigram model
+should recover them, and its perplexity on fresh data should match the chain's theoretical best,
+exp(entropy rate), with either smoothing method.
+""")
+    code("""
+P = np.array([[0.7, 0.2, 0.1], [0.1, 0.6, 0.3], [0.3, 0.3, 0.4]]); V = ["a", "b", "c"]
+def chain(n, seed):
+    rng = np.random.default_rng(seed); x = [0]
+    for _ in range(n - 1):
+        x.append(rng.choice(3, p=P[x[-1]]))
+    return [V[i] for i in x]
+w_, v_ = np.linalg.eig(P.T); pi = np.real(v_[:, np.argmin(abs(w_ - 1))]); pi /= pi.sum()
+best = math.exp(-sum(pi[i] * P[i, j] * math.log(P[i, j]) for i in range(3) for j in range(3)))
+train, test = chain(50_000, 0), chain(20_000, 1)
+for sm in ("addk", "kn"):
+    m = ngram.NGram(2, V, smoothing=sm).fit(train)
+    print(f"{sm:5s} P(a→a) = {m.prob(('a',), 'a'):.3f} (true 0.7)   test perplexity {m.perplexity(test):.3f} (theory {best:.3f})")
+""")
+    md("""
+## 3 · Mini-project: how predictable is tomorrow's demand shape?
+
+Each complete day becomes a SAX word. The sequence is split wherever a day is missing (daylight-saving
+days, data gaps), so no n-gram spans a gap. Train on 2019–2024 and test on 2025, comparing context
+length (1–4 days) and smoothing for ERCOT (Texas) and CAISO (California).
+""")
+    code("""
+df = eia.load(["ba", "utc", "demand"])
+seqs = {}
+for ba in ("ERCO", "CISO"):
+    words, segs = sax.daily_word_segments(fc.day_matrix(decompose.hourly(df, ba)))
+    seqs[ba] = words
+    print(f"{ba}: {len(words):,} days, {words.nunique()} of 81 possible words used; most common: "
+          + ", ".join(f"{w} ({c})" for w, c in Counter(words).most_common(4)))
+""")
+    code("""
+def split(words, years):
+    w = words[words.index.year.isin(years)]
+    breaks = (w.index.to_series().diff() != pd.Timedelta(days=1)).cumsum()
+    return [g.tolist() for _, g in w.groupby(breaks)]
+rows = []
+for ba, words in seqs.items():
+    tr, te = split(words, range(2019, 2025)), split(words, [2025])
+    for n in (1, 2, 3, 4):
+        for sm in ("addk", "kn"):
+            m = ngram.NGram(n, VOCAB, smoothing=sm, k=1).fit(tr)
+            rows.append({"operator": ba, "context (days)": n - 1, "smoothing": "add-1" if sm == "addk" else "Kneser–Ney",
+                         "test perplexity": m.perplexity(te)})
+ppl = pd.DataFrame(rows).pivot_table(index=["operator", "context (days)"], columns="smoothing", values="test perplexity")
+ppl.round(2)
+""")
+    code("""
+f = Figure(figsize=(8, 3)); axs = f.subplots(1, 2, sharey=False)
+for ax, ba in zip(axs, seqs):
+    t = ppl.loc[ba]
+    ax.plot(t.index, t["add-1"], "o-", color=plot.SERIES[0], ms=8, label="add-1")
+    ax.plot(t.index, t["Kneser–Ney"], "o-", color=plot.SERIES[1], ms=8, label="Kneser–Ney")
+    ax.set(title=ba, xlabel="days of context", ylabel="2025 perplexity")
+    ax.set_xticks(t.index)
+axs[0].legend(loc="lower center", bbox_to_anchor=(1.1, 1.12), ncol=2)
+f.tight_layout()
+f
+""")
+    md("""
+### Is the model actually useful? Compare with the obvious guess
+
+"Tomorrow looks like today" (persistence) is the baseline any day-type model must beat.
+""")
+    code("""
+for ba, words in seqs.items():
+    tr, te = split(words, range(2019, 2025)), split(words, [2025])
+    m = ngram.NGram(3, VOCAB, smoothing="kn").fit(tr)
+    hit_model = hit_persist = total = 0
+    for seg in te:
+        for i in range(2, len(seg)):
+            total += 1
+            hit_model += m.predict(seg[i - 2:i]) == seg[i]
+            hit_persist += seg[i - 1] == seg[i]
+    print(f"{ba}: next-day word right {hit_model / total:.1%} (trigram, Kneser–Ney) vs {hit_persist / total:.1%} (same as yesterday)")
+""")
+    md("""
+## 4 · Where industry uses it
+
+- **Keyboards and search:** next-word and query autocomplete (n-grams were the standard before neural models).
+- **Clickstreams:** next page or next action, for prefetching and recommendations.
+- **Operations and security:** a sequence of system-log events that's very *improbable* under the
+  model is an anomaly (high surprise = alert).
+- **Biology:** k-mer (n-gram) counts of DNA and protein sequences.
+- **Manufacturing and maintenance:** typical orders of machine states and alarms.
+
+**Takeaways:**
+- **Smoothing is the whole game at longer contexts.** With add-1, perplexity gets *worse* as the model
+  remembers more days (ERCOT 3.6 → 6.2, CAISO 12.2 → 31.2): it spreads probability over all 81 words,
+  most of which never occur. Kneser–Ney holds steady (ERCOT ≈ 3.0, CAISO ≈ 11.2).
+- **One day of memory captures nearly everything.** Bigram ≈ trigram ≈ 4-gram under Kneser–Ney.
+- **ERCOT's days are far more regular than CAISO's** (≈ 3 vs ≈ 11 effective choices per day).
+  California's day shapes kept changing (lesson 5), so a model trained on 2019–2024 is often surprised by 2025.
+- **Beating "same as yesterday" is hard.** The trigram wins by 3 points on ERCOT (69.0% vs 65.9%) and is
+  indistinguishable on CAISO (40.0% vs 39.2%). Day *shape* is mostly persistent, and what changes it
+  (weather, holidays) isn't in the symbols. That's the honest ceiling of a symbols-only model.
+""")
+    return c
+
+
+LESSONS = {"01": ("01_reservoir.ipynb", lesson_01), "02": ("02_bloom.ipynb", lesson_02), "03": ("03_frequent.ipynb", lesson_03), "04": ("04_decompose.ipynb", lesson_04), "05": ("05_similarity.ipynb", lesson_05), "07": ("07_ngram.ipynb", lesson_07)}
 
 if __name__ == "__main__":
     for key in sys.argv[1:] or LESSONS:

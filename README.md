@@ -16,7 +16,7 @@ It revisits University of Michigan SIADS 632 (*Data Mining II*): **streams** (da
 | 4 | Decomposition | daily, weekly, yearly cycles, and what breaks them | [04](notebooks/04_decompose.ipynb) ✅ |
 | 5 | Dynamic time warping | day archetypes from demand-curve shapes | [05](notebooks/05_similarity.ipynb) ✅ |
 | 6 | Forecasting | can classic models beat the operators' own forecasts? | planned |
-| 7 | N-grams over SAX | the "grammar" of grid days | planned |
+| 7 | N-grams over SAX | the "grammar" of grid days | [07](notebooks/07_ngram.ipynb) ✅ |
 | 8 | Hidden Markov models | hidden normal / stressed / holiday regimes | planned |
 
 Each notebook: a plain-language refresher, the method built from scratch and **checked against a case
