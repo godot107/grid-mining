@@ -11,7 +11,7 @@ It revisits University of Michigan SIADS 632 (*Data Mining II*): **streams** (da
 | # | technique | question on the grid | notebook |
 |---|---|---|---|
 | 1 | Reservoir sampling | a fair 1,000-report sample of 3.8 M, in one pass | [01](notebooks/01_reservoir.ipynb) ✅ |
-| 2 | Bloom filter | "already loaded this report?" in a few bits each | planned |
+| 2 | Bloom filter | "already loaded this report?" in a few bits each | [02](notebooks/02_bloom.ipynb) ✅ |
 | 3 | Lossy counting / Count-Min | where do the data-quality problems come from? | planned |
 | 4 | Decomposition | daily, weekly, yearly cycles, and what breaks them | planned |
 | 5 | Dynamic time warping | day archetypes from demand-curve shapes | planned |

@@ -13,7 +13,7 @@ Every technique follows the same four steps, each in its own notebook (`notebook
 | # | technique | SIADS 632 theme | status |
 |---|---|---|---|
 | 1 | Reservoir sampling | streams | built |
-| 2 | Bloom filter | streams | planned |
+| 2 | Bloom filter | streams | built |
 | 3 | Lossy counting / Count-Min sketch | streams | planned |
 | 4 | Decomposition: trend, seasonality, outliers | time series | planned |
 | 5 | Similarity: Euclidean vs dynamic time warping | time series | planned |
