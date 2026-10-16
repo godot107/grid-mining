@@ -289,7 +289,173 @@ expected 882. Size the filter for the error you can afford *at its fullest*.
     return c
 
 
-LESSONS = {"01": ("01_reservoir.ipynb", lesson_01), "02": ("02_bloom.ipynb", lesson_02)}
+def lesson_03():
+    c = []
+    md = lambda s: c.append(nbf.v4.new_markdown_cell(s.strip()))  # noqa: E731
+    code = lambda s: c.append(nbf.v4.new_code_cell(s.strip()))  # noqa: E731
+
+    md("""
+# 3 · Lossy counting and Count-Min: what's frequent, without counting everything
+
+**The situation:** a stream of *events* (here, grid data-quality problems), each tagged with a key,
+and one question: **which keys are frequent?** Counting every key exactly needs one counter per
+distinct key; on the internet (IP addresses, search queries) that's billions.
+
+**Lossy counting** (Manku & Motwani): pick an error ε. Cut the stream into buckets of 1/ε events. Keep
+a counter only for keys that *might* still turn out frequent; at each bucket boundary, drop keys whose
+count is too small to ever catch up.
+- **Guarantee:** every count is short by at most **εN**, and asking for keys above a share *s* returns
+  **every** key that truly is (no misses), plus possibly a few just below (between (s − ε)N and sN).
+
+**Count-Min sketch** (Cormode & Muthukrishnan): a small grid of counters, *d* rows × *w* columns, one
+hash per row. Each event adds 1 to one counter per row; a key's estimate is the **minimum** over its
+rows (the row least polluted by other keys).
+- **Guarantee:** never too low, and too high by at most **εN** with probability 1 − δ, using
+  w = ⌈e/ε⌉ and d = ⌈ln 1/δ⌉. Fixed memory, however many keys show up.
+
+**Common mistake:** both errors are relative to **N**, the whole stream. A key seen 12 times in a
+stream of 500,000 is pure noise to these methods. They're for the *heavy hitters*, not the long tail.
+
+📖 Han & Kamber ch. 8 (pp. 480–481); Aggarwal §12.2.4 (Count-Min).
+""")
+    code("""
+%matplotlib inline
+import sys, numpy as np, pandas as pd
+from collections import Counter
+from matplotlib.figure import Figure
+from gridmining import eia, frequent, plot
+plot.style()
+""")
+    md("""
+## 2 · Check it against a known answer
+
+A skewed stream (Zipf: a few keys are very common, most are rare, like real traffic) of 60,000 events
+over 5,000 keys. The exact counts are known, so we can measure each method's error against its promise.
+""")
+    code("""
+rng = np.random.default_rng(0)
+toy = [f"x{v}" for v in rng.zipf(1.3, 60_000) % 5_000]
+true, n = Counter(toy), len(toy)
+eps, s = 0.001, 0.01
+lc, cms = frequent.LossyCounting(eps), frequent.CountMinSketch(eps, delta=0.01)
+for x in toy:
+    lc.add(x); cms.add(x)
+found = lc.frequent(s)
+truly = {k for k, c in true.items() if c >= s * n}
+print(f"lossy counting: {len(truly)} keys truly above {s:.0%}; all found: {truly <= set(found)}; "
+      f"{len(found) - len(truly)} extra just below; worst undercount {max(true[k] - c for k, c in found.items())} "
+      f"(promise <= {eps * n:.0f}); peak memory {lc.max_entries} counters for {len(true)} distinct keys")
+over = np.array([cms.estimate(k) - c for k, c in true.items()])
+print(f"count-min: never under (min error {over.min()}); over by more than eps*N={eps * n:.0f} for "
+      f"{(over > eps * n).mean():.2%} of keys (promise <= 1%); {cms.depth} x {cms.w} counters")
+
+f = Figure(figsize=(7, 2.8)); ax = f.subplots()
+vals, cnts = np.unique(over, return_counts=True)
+ax.bar(vals, cnts, width=0.9, color=plot.SERIES[0], label="keys per overcount")
+ax.axvline(eps * n, color=plot.TEXT, ls="--", lw=1, label="promise εN")
+ax.set(title="Count-Min overcounts, never undercounts", xlabel="estimate − true count", ylabel="keys")
+ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.08), ncol=2)
+f
+""")
+    md("""
+## 3 · Mini-project: where do the grid's data-quality problems come from?
+
+Every hourly report can raise a problem event:
+- **forecast miss:** the operator's own day-ahead forecast was off by more than 10%;
+- **imputed:** EIA had to fill in a missing or implausible value;
+- **negative demand:** physically meaningless for a demand figure;
+- **missing demand:** from an operator that normally reports it.
+
+Each event's key is *problem | operator | year*. We stream them in time order and ask for every key
+holding at least **0.5%** of all events, with ε = 0.05%. The exact `Counter` is the known answer.
+(A first try keyed by *month* found nothing: a month has only 744 hours, below the ~2,900-event
+threshold. Heavy hitters are relative to the whole stream, the "common mistake" above in action.)
+""")
+    code("""
+df = eia.load(["ba", "utc", "demand", "demand_forecast", "imputed"])
+reports_demand = set(df.loc[df.demand.notna(), "ba"])
+err = (df.demand - df.demand_forecast).abs() / df.demand.where(df.demand > 0)
+kinds = {"forecast miss": err > 0.10, "imputed": df.imputed, "negative demand": df.demand < 0,
+         "missing demand": df.demand.isna() & df.ba.isin(reports_demand)}
+year = df.utc.dt.year.clip(upper=2025).astype(str)  # last UTC hours of 2025 fall in 2026
+events = pd.concat([pd.DataFrame({"utc": df.utc[m], "key": kind + " | " + df.ba[m] + " | " + year[m]})
+                    for kind, m in kinds.items()]).sort_values("utc", kind="stable")
+keys = events.key.to_list()
+print(f"{len(keys):,} problem events from {len(df):,} reports; {events.key.nunique():,} distinct keys")
+print(pd.Series({k: int(m.sum()) for k, m in kinds.items()}).to_string())
+""")
+    code("""
+EPS, S = 0.0005, 0.005
+lc = frequent.LossyCounting(EPS)
+cms = frequent.CountMinSketch(EPS, delta=0.01)
+for k in keys:
+    lc.add(k); cms.add(k)
+exact, N = Counter(keys), len(keys)
+found = lc.frequent(S)
+truly = {k for k, c in exact.items() if c >= S * N}
+print(f"threshold {S:.1%} of events = {S * N:,.0f}; truly frequent keys: {len(truly)}; found all: {truly <= set(found)}; "
+      f"extra near-misses: {len(set(found) - truly)}")
+print(f"worst lossy undercount {max(exact[k] - c for k, c in found.items())} (promise <= {EPS * N:.0f}); "
+      f"count-min worst overcount on these keys {max(cms.estimate(k) - exact[k] for k in found)} (promise <= {EPS * N:.0f} w.p. 99%)")
+top = pd.DataFrame([{"problem | operator | year": k, "exact": exact[k], "lossy counting": found[k], "count-min": cms.estimate(k)}
+                    for k in sorted(found, key=lambda k: -exact[k])])
+top.head(12)
+""")
+    code("""
+dict_bytes = sys.getsizeof(exact) + sum(sys.getsizeof(k) + 28 for k in exact)  # keys + int counters
+lossy_bytes = lc.max_entries * (dict_bytes / len(exact))
+print(f"exact counter: {len(exact):,} keys ≈ {dict_bytes / 1e6:.2f} MB")
+print(f"lossy counting: at most {lc.max_entries:,} keys held ≈ {lossy_bytes / 1e6:.2f} MB (bound {lc.bound_entries():,.0f} keys)")
+print(f"count-min: {cms.depth} x {cms.w} counters = {cms.nbytes / 1e6:.2f} MB, fixed no matter how many keys")
+
+parts = top["problem | operator | year"].str.split(" | ", regex=False)  # literal "|", not a regex OR
+by_ba = top.assign(problem=parts.str[0], operator=parts.str[1])
+summary = by_ba.groupby(["problem", "operator"]).exact.agg(["count", "sum"]).rename(
+    columns={"count": "frequent years", "sum": "events"}).sort_values("events", ascending=False)
+summary.head(10)
+""")
+    code("""
+# Operators whose day-ahead forecast misses by >10% in most hours look like a broken or differently
+# defined forecast field, not bad forecasting: lesson 6 excludes them from "beat the operator".
+miss_rate = kinds["forecast miss"].groupby(df.ba).sum() / df.demand.notna().groupby(df.ba).sum().replace(0, np.nan)
+suspect = miss_rate[miss_rate > 0.5].sort_values(ascending=False)
+print("forecast field suspect (missed by >10% in over half of all hours):", suspect.round(2).to_dict())
+import json; from pathlib import Path
+Path("../results").mkdir(exist_ok=True)
+Path("../results/suspect_forecast_bas.json").write_text(json.dumps(suspect.round(4).to_dict(), indent=2))
+
+share = summary.events.head(8)[::-1]
+f = Figure(figsize=(7, 3.2)); ax = f.subplots()
+ax.barh([f"{p} · {o}" for p, o in share.index], share.values, color=plot.SERIES[0], height=0.7)
+ax.set(title="Data-quality hot spots: events in heavy-hitter years", xlabel="events")
+f
+""")
+    md("""
+## 4 · Where industry uses it
+
+- **Networks:** the top talkers in packet streams (DDoS sources, bandwidth hogs), in router memory.
+- **Search and social:** trending queries and hashtags in real time.
+- **Retail and ads:** top products, top publishers, frequency capping (how often has this user seen
+  this ad?) with Count-Min.
+- **ML features:** counts of high-cardinality categories (user, item, IP) for real-time models.
+- **Databases:** Count-Min style sketches power approximate `GROUP BY` / top-k in streaming SQL engines.
+
+**Takeaways:**
+- **The guarantees held on real data.** 577,731 problem events over 815 keys. Lossy counting found all
+  62 keys above 0.5%, plus 7 near-misses (allowed by its promise), with a worst undercount of 1 against
+  a promise of ≤ 289. Count-Min's worst overcount on those keys was 0.
+- **At this scale exact counting is cheaper.** The exact counter (815 keys, ~0.1 MB) is smaller than the
+  Count-Min grid (0.22 MB). Sketches pay off at millions of distinct keys (IP addresses, queries), not
+  hundreds. Knowing when *not* to use them is part of the skill.
+- **The hot spots are forecast fields, not grid physics.** Almost every heavy hitter is "forecast miss"
+  at the same few operators, year after year (FPC misses its own day-ahead forecast by >10% in ~99% of
+  hours). That points to a broken or differently defined forecast field, so lesson 6 excludes these
+  operators (`results/suspect_forecast_bas.json`) rather than "beating" a broken baseline.
+""")
+    return c
+
+
+LESSONS = {"01": ("01_reservoir.ipynb", lesson_01), "02": ("02_bloom.ipynb", lesson_02), "03": ("03_frequent.ipynb", lesson_03)}
 
 if __name__ == "__main__":
     for key in sys.argv[1:] or LESSONS:
