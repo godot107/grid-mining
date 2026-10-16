@@ -64,7 +64,7 @@ f = Figure(figsize=(8, 2.6)); ax = f.subplots()
 ax.bar(range(n), share, width=0.8, color=plot.SERIES[0], label="measured")
 ax.axhline(k / n, color=plot.TEXT, lw=1, ls="--", label="k / n = 0.10")
 ax.set(title="Every position in the stream is equally likely to be kept", xlabel="arrival position", ylabel="share of runs kept")
-ax.set_ylim(0, 0.14); ax.legend(loc="lower right")
+ax.set_ylim(0, 0.14); ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.08), ncol=2)
 f
 """)
     md("""
@@ -85,14 +85,15 @@ print(f"{len(df):,} reports streamed in {time.perf_counter() - t:.1f} s; kept {l
       f"({len(sample) / len(df):.3%}) in memory")
 """)
     code("""
-by_year = pd.DataFrame({"full data": df.utc.dt.year.value_counts(normalize=True),
-                        "sample of 1,000": sample.utc.dt.year.value_counts(normalize=True)}).sort_index()
+year = lambda t: t.dt.year.clip(upper=2025)  # the last hours of 31 Dec (local) fall on 1 Jan 2026 in UTC
+by_year = pd.DataFrame({"full data": year(df.utc).value_counts(normalize=True),
+                        "sample of 1,000": year(sample.utc).value_counts(normalize=True)}).sort_index()
 f = Figure(figsize=(8, 2.8)); ax = f.subplots()
 x = np.arange(len(by_year))
 ax.bar(x - 0.2, by_year["full data"], 0.38, color=plot.SERIES[0], label="full data")
 ax.bar(x + 0.2, by_year["sample of 1,000"], 0.38, color=plot.SERIES[1], label="sample of 1,000")
 ax.set_xticks(x, by_year.index); ax.set(title="When: share of reports per year", ylabel="share")
-ax.legend(loc="lower right")
+ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.08), ncol=2)
 f
 """)
     code("""
@@ -135,8 +136,8 @@ print(f"median age: fair sample {age_fair.median():,.0f} days, biased sample {ag
 
 f = Figure(figsize=(8, 2.8)); ax = f.subplots()
 bins = np.linspace(0, 2600, 53)
-ax.hist(age_fair, bins, color=plot.SERIES[0], label="fair reservoir", rwidth=0.9)
-ax.hist(age_biased, bins, color=plot.SERIES[1], label="biased reservoir", rwidth=0.9, alpha=0.9)
+ax.hist(age_fair, bins, histtype="step", lw=2, color=plot.SERIES[0], label="fair reservoir")
+ax.hist(age_biased, bins, histtype="step", lw=2, color=plot.SERIES[1], label="biased reservoir")
 ax.set(title="How old are the reports each sample keeps?", xlabel="age at end of stream (days)", ylabel="reports kept")
 ax.set_yscale("log"); ax.legend()
 f
