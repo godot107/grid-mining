@@ -14,7 +14,7 @@ It revisits University of Michigan SIADS 632 (*Data Mining II*): **streams** (da
 | 2 | Bloom filter | "already loaded this report?" in a few bits each | [02](notebooks/02_bloom.ipynb) ✅ |
 | 3 | Lossy counting / Count-Min | where do the data-quality problems come from? | [03](notebooks/03_frequent.ipynb) ✅ |
 | 4 | Decomposition | daily, weekly, yearly cycles, and what breaks them | [04](notebooks/04_decompose.ipynb) ✅ |
-| 5 | Dynamic time warping | day archetypes from demand-curve shapes | planned |
+| 5 | Dynamic time warping | day archetypes from demand-curve shapes | [05](notebooks/05_similarity.ipynb) ✅ |
 | 6 | Forecasting | can classic models beat the operators' own forecasts? | planned |
 | 7 | N-grams over SAX | the "grammar" of grid days | planned |
 | 8 | Hidden Markov models | hidden normal / stressed / holiday regimes | planned |

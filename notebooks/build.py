@@ -624,7 +624,190 @@ topp.assign(event=[label(x) for x in topp.index]).round({"z": 1, "demand": 0})
     return c
 
 
-LESSONS = {"01": ("01_reservoir.ipynb", lesson_01), "02": ("02_bloom.ipynb", lesson_02), "03": ("03_frequent.ipynb", lesson_03), "04": ("04_decompose.ipynb", lesson_04)}
+def lesson_05():
+    c = []
+    md = lambda s: c.append(nbf.v4.new_markdown_cell(s.strip()))  # noqa: E731
+    code = lambda s: c.append(nbf.v4.new_code_cell(s.strip()))  # noqa: E731
+
+    md("""
+# 5 · How alike are two days? Euclidean distance vs dynamic time warping
+
+**Euclidean distance** compares hour 7 with hour 7, hour 8 with hour 8, and adds up the gaps. Simple
+and fast, but if one day's morning ramp comes an hour later, the two look far apart even though the
+*shape* is the same.
+
+**Dynamic time warping (DTW)** lets one series stretch or compress in time to line up with the other.
+It finds the cheapest alignment by dynamic programming:
+
+&nbsp;&nbsp;&nbsp;&nbsp;D(i, j) = (aᵢ − bⱼ)² + min( D(i−1, j), D(i, j−1), D(i−1, j−1) )
+
+A **band** limits how far it may stretch (here ±1–3 hours). A band of 0 is plain Euclidean distance.
+
+**Common mistakes:**
+- **Z-normalise first** if you care about *shape* (each day rescaled to mean 0, spread 1). Otherwise a big
+  operator is never "similar" to a small one.
+- **DTW isn't a true distance** (the triangle inequality can fail). Use clusterers that only need
+  pairwise distances, like k-medoids, not k-means.
+- **Warping isn't free.** If *when* something happens is the signal, warping erases it. This lesson
+  measures that.
+
+📖 Aggarwal §3.4.1.3 (p. 79) and ch. 14; Nielsen, *Practical Time Series Analysis* (distance metrics).
+""")
+    code("""
+%matplotlib inline
+import numpy as np, pandas as pd
+from matplotlib.figure import Figure
+from gridmining import decompose, eia, plot, similarity as sim
+plot.style()
+""")
+    md("""
+## 2 · Check it against a known answer
+
+A daily-cycle curve and the *same* curve one hour later. Their shapes are identical, so a good
+shape distance should call them close. DTW is also checked in the tests against a brute-force recursion.
+""")
+    code("""
+t = np.arange(24)
+a = np.sin(2 * np.pi * t / 24)
+b = np.sin(2 * np.pi * (t - 1) / 24)
+print(f"Euclidean {np.linalg.norm(a - b):.3f}   DTW (band 2) {sim.dtw(a, b, band=2):.3f}   "
+      f"DTW (band 0) {sim.dtw(a, b, band=0):.3f}  <- band 0 is Euclidean")
+f = Figure(figsize=(7, 2.6)); ax = f.subplots()
+ax.plot(t, a, color=plot.SERIES[0], label="a day")
+ax.plot(t, b, color=plot.SERIES[1], label="same day, one hour later")
+ax.set(title="Same shape, shifted: DTW says close, Euclidean says far", xlabel="hour")
+ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.08), ncol=2)
+f
+""")
+    md("""
+## 3 · Mini-project: CAISO (California) day shapes, 2019–2025
+
+Each complete local-time day becomes a 24-hour demand curve, z-normalised so only the *shape* counts.
+First test: **leave-one-out 1-nearest-neighbour**. For every day, find its most similar other day and
+check whether it shares the label: *weekday vs weekend*, and *season*. Whichever distance gets more
+neighbours right captures more of what makes days different.
+""")
+    code("""
+df = eia.load(["ba", "utc", "demand"])
+s = decompose.hourly(df, "CISO")
+days = s.groupby(s.index.date).apply(lambda x: x.to_numpy() if len(x) == 24 and x.notna().all() else None).dropna()
+X = np.stack(days.to_list()); idx = pd.to_datetime(days.index); Z = sim.znorm(X)
+weekend = np.asarray(idx.dayofweek >= 5, dtype=int)
+season = np.asarray((idx.month % 12) // 3)
+print(f"{len(Z):,} complete days (daylight-saving change days have 23 or 25 hours and are skipped)")
+D = {0: sim.pairwise(Z, 0)}
+for band in (1, 2, 3):
+    D[band] = sim.pairwise(Z, band)
+acc = pd.DataFrame([{"distance": "Euclidean" if b == 0 else f"DTW, band ±{b} h",
+                     "weekday vs weekend": sim.loo_1nn_accuracy(D[b], weekend),
+                     "season (4)": sim.loo_1nn_accuracy(D[b], season)} for b in D]).set_index("distance")
+acc.round(3)
+""")
+    md("""
+**DTW loses, a little, and loses more the more it's allowed to warp.** Grid days run on the clock:
+people wake, commute and cook at set hours, and the sun rises when it rises. The *timing* of the peaks
+is part of what separates a Saturday from a Tuesday, or August from January. Warping treats that timing
+as noise and throws it away.
+
+### Where warping does win: finding the same shape at a different time
+
+Take 300 days, shift each by one hour (as a timestamp bug or a daylight-saving mix-up would), and ask
+each distance to find the original among all 2,500+ days.
+""")
+    code("""
+rng = np.random.default_rng(0)
+q = rng.choice(len(Z), 300, replace=False)
+shifted = sim.znorm(np.roll(X[q], 1, axis=1))  # wraps the last hour to the front: close enough for a test
+hit_e = np.mean([np.linalg.norm(Z - shifted[i], axis=1).argmin() == q[i] for i in range(300)])
+hit_d = np.mean([sim.dtw_one_to_many(shifted[i], Z, 2).argmin() == q[i] for i in range(300)])
+print(f"found the original day: Euclidean {hit_e:.1%}   DTW (band 2) {hit_d:.1%}")
+""")
+    md("""
+## 4 · Day archetypes with k-medoids
+
+Cluster the day shapes into four **archetypes**. k-medoids picks real days as cluster centres, so each
+archetype is an actual day you can look at, and it works with any distance. Euclidean won the test
+above, so we use it. Each archetype is named by its measured shape, not by guesswork.
+""")
+    code("""
+med, lab = sim.kmedoids(D[0], 4)
+def describe(m):
+    # m[k] is the hour ending k+1. Morning shoulder = 08:00-10:00; midday = 11:00-16:00.
+    morning, midday = m[7:10].mean(), m[10:16]
+    if midday.min() < morning - 0.3:
+        mid = "midday dip"
+    elif midday.max() > morning + 0.5 and midday.argmax() < 4:
+        mid = "midday bump"
+    else:
+        mid = "steady climb"
+    return f"peak {m.argmax() + 1}:00, {mid}"
+names = [describe(Z[m]) for m in med]
+f = Figure(figsize=(8, 3.2)); ax = f.subplots()
+for k, m in enumerate(med):
+    ax.plot(np.arange(1, 25), Z[m], color=plot.SERIES[k], label=f"{k + 1}: {names[k]}")
+ax.set(title="Four CAISO day archetypes (medoid days)", xlabel="hour ending (local)", ylabel="z-normalised demand")
+ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1), fontsize=8)
+f.tight_layout()
+f
+""")
+    code("""
+mix = pd.crosstab(idx.year, lab, normalize="index") * 100
+mix.columns = [f"{k + 1}" for k in mix.columns]
+f = Figure(figsize=(8, 3)); ax = f.subplots()
+bottom = np.zeros(len(mix))
+for k, col in enumerate(mix.columns):
+    ax.bar(mix.index, mix[col], bottom=bottom, color=plot.SERIES[k], width=0.7, edgecolor=plot.SURFACE, linewidth=1.5,
+           label=f"{col}: {names[k]}")
+    bottom += mix[col].to_numpy()
+ax.set(title="Which archetypes each year's days belong to", ylabel="% of days")
+ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1), fontsize=8)
+f.tight_layout()
+print(mix.round(0).to_string())
+f
+""")
+    code("""
+noon = s[s.index.hour.isin([12, 13])]
+print("CAISO average demand at 12:00-14:00 local, by year (MW):")
+print(noon.groupby(noon.index.year).mean().round(0).to_string())
+""")
+    md("""
+**An observed shift, not yet explained.** Two changes stand out (read the names off the legend,
+since cluster numbers are arbitrary):
+- The **deep midday dip with a late evening peak**, the classic solar "duck", grows to the most common
+  shape by 2023.
+- Then a **midday bump** shape goes from rare (1–7% of days in 2019–2022) to the most common in 2025,
+  while average demand at 12:00–14:00 rises from about 23.9 GW (2023) to 26.7 GW (2025) after four
+  flat years.
+
+The duck is what rooftop solar predicts: it lowers *metered* midday demand. The bump runs the other way.
+Possible causes, **none verified here**:
+- California's fast-growing battery fleet charging on midday solar, counted as load;
+- a change in how demand is reported;
+- genuine new daytime load.
+
+EIA-930's battery column is empty for CAISO in these files, so the data in hand can't settle it. A
+follow-up would compare CAISO's own load reports with storage dispatch data.
+
+## 5 · Where industry uses it
+
+- **Utilities:** segment customers by load profile (residential vs commercial shapes) for tariffs and programmes.
+- **Healthcare:** match ECG beats and gait patterns that vary in speed.
+- **Speech and gestures:** DTW's original home: the same word spoken faster or slower.
+- **Manufacturing:** compare batch runs whose phases take different times.
+- **Retail:** find products whose sales curves rhyme, even if their peaks fall in different weeks.
+
+**Takeaways:**
+- **Euclidean beat DTW at telling days apart**: 0.958 vs 0.941–0.953 for weekday vs weekend, 0.792
+  vs 0.770–0.776 for season. More warping did worse. On grid data, *when* things happen is the signal.
+- **DTW won where it should**: finding a day shifted by one hour, 36% vs 1.3%. Use it for alignment
+  and retrieval, when the same pattern can arrive early or late.
+- **Archetypes made a trend visible** that daily averages hide: the duck's spread through 2023, then a
+  rise in midday demand that the data here can't yet explain. It's flagged as a lead, not a finding.
+""")
+    return c
+
+
+LESSONS = {"01": ("01_reservoir.ipynb", lesson_01), "02": ("02_bloom.ipynb", lesson_02), "03": ("03_frequent.ipynb", lesson_03), "04": ("04_decompose.ipynb", lesson_04), "05": ("05_similarity.ipynb", lesson_05)}
 
 if __name__ == "__main__":
     for key in sys.argv[1:] or LESSONS:
