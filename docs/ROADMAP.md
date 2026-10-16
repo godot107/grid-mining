@@ -17,9 +17,9 @@ Every technique follows the same four steps, each in its own notebook (`notebook
 | 3 | Lossy counting / Count-Min sketch | streams | built |
 | 4 | Decomposition: trend, seasonality, outliers | time series | built |
 | 5 | Similarity: Euclidean vs dynamic time warping | time series | built |
-| 6 | Forecasting: AR → (S)ARIMA / ETS vs baselines | time series (+ "Classical Time Series Forecasting" backlog item) | planned |
+| 6 | Forecasting: AR → (S)ARIMA / ETS vs baselines | time series (+ "Classical Time Series Forecasting" backlog item) | built |
 | 7 | N-gram models over SAX symbols | sequences | built |
-| 8 | Hidden Markov models | sequences | planned |
+| 8 | Hidden Markov models | sequences | built |
 
 ---
 

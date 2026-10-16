@@ -30,6 +30,12 @@ def main(bas=BAS, year=2025):
         t = time.perf_counter()
         s = decompose.hourly(df, ba)
         sf = decompose.hourly(df, ba, column="demand_forecast")
+        # EIA-930 timestamps of some operators' forecasts are off by an hour (PJM: +1). Pick the shift on
+        # the PREVIOUS year so the test year never chooses it.
+        prev = s.index.year == year - 1
+        lag = fc.best_lag(s[prev], sf[prev])
+        sf = sf.shift(lag)
+        print(f"{ba}: operator forecast shift chosen on {year - 1}: {lag:+d} h", flush=True)
         M, MF = fc.day_matrix(s), fc.day_matrix(sf)
         sar, hw = fc.SarimaDayAhead(), fc.HoltWintersDayAhead()
         for d in [d for d in M.index if d.year == year]:
@@ -43,6 +49,7 @@ def main(bas=BAS, year=2025):
                 "naive_24": M.reindex([d - pd.Timedelta(days=1)]).to_numpy()[0],
                 "naive_168": M.reindex([d - pd.Timedelta(days=7)]).to_numpy()[0],
                 "arx": fc.arx_forecast(M, d),
+                "arx_2day": fc.arx_forecast(M, d, gap=2),
                 "sarima": sar.forecast(hist),
                 "holt_winters": hw.forecast(hist),
                 "operator": MF.reindex([d]).to_numpy()[0],
@@ -52,9 +59,10 @@ def main(bas=BAS, year=2025):
                     continue
                 for h in range(24):
                     rows.append((ba, d, h + 1, model, actual[h], p[h]))
-        print(f"{ba}: {time.perf_counter() - t:.0f} s", flush=True)
+        print(f"{ba}: {time.perf_counter() - t:.0f} s; SARIMA failed on {sar.failures} days", flush=True)
         out = pd.DataFrame([r for r in rows if r[0] == ba], columns=["ba", "date", "hour", "model", "actual", "forecast"])
         out["scale"] = fc.mase_scale(M, year - 1)
+        out["operator_shift_h"] = lag
         out.to_parquet(ROOT / "results" / f"forecasts_{year}_{ba}.parquet", index=False)
 
 

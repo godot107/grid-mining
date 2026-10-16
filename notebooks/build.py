@@ -957,7 +957,376 @@ for ba, words in seqs.items():
     return c
 
 
-LESSONS = {"01": ("01_reservoir.ipynb", lesson_01), "02": ("02_bloom.ipynb", lesson_02), "03": ("03_frequent.ipynb", lesson_03), "04": ("04_decompose.ipynb", lesson_04), "05": ("05_similarity.ipynb", lesson_05), "07": ("07_ngram.ipynb", lesson_07)}
+def lesson_06():
+    c = []
+    md = lambda s: c.append(nbf.v4.new_markdown_cell(s.strip()))  # noqa: E731
+    code = lambda s: c.append(nbf.v4.new_code_cell(s.strip()))  # noqa: E731
+
+    md("""
+# 6 · Forecasting tomorrow's demand: can classic models beat the grid operator?
+
+**Autoregression (AR):** tomorrow is a weighted sum of recent values plus noise,
+
+&nbsp;&nbsp;&nbsp;&nbsp;yₜ = c + φ₁yₜ₋₁ + φ₂yₜ₋₂ + … + φₚyₜ₋ₚ + εₜ,
+
+with the weights φ found by least squares. The family grows from there:
+- **ARIMA** differences the series first, to remove trends.
+- **SARIMA** adds seasonal terms, here a 24-hour season.
+- **Exponential smoothing (Holt-Winters)** is the other classic family: recent observations weigh more,
+  with a repeating seasonal pattern (here weekly).
+
+**Honest evaluation: rolling origin.** Pretend it's midnight before day D, forecast its 24 hours using
+only data up to then, score, move to D+1, repeat for every day of 2025. Nothing from the future leaks in.
+Random cross-validation would let a model "see" next week while predicting yesterday: the time-series
+version of leakage.
+
+**Compare against baselines, always:**
+- **Seasonal naive:** "same hour yesterday" and "same hour last week".
+- **MASE** = our error ÷ the error of "same hour last week". Below 1 means we beat it.
+- **The operators' own forecasts**, published in EIA-930. They use **weather forecasts**; our models
+  don't. Expect to lose on weather-driven days. The question is by how much, and where.
+
+The models (rolling, data before midnight only):
+
+| model | what it knows |
+|---|---|
+| naive 24 / naive 168 | yesterday / last week, same hour |
+| **ARX** (from scratch) | per hour of day: yesterday and last week at that hour, last night's final hour, yesterday's mean, the weekday; refit daily on the past year |
+| ARX, 2-day | the same, but only data through the end of the day *before* yesterday: less than the operator has |
+| SARIMA (2,0,0)×(1,1,0)₂₄ | the last 8 weeks, hourly; refit weekly |
+| Holt-Winters, weekly season | the last 8 weeks, hourly; refit weekly |
+| operator | the grid operator's published day-ahead forecast (with weather) |
+
+The headline comparison was fixed before scoring: **ARX vs the operator**. Operators whose forecast
+field looked broken in lesson 3 (FPC, PSEI, AEC, SPA, WACM) are excluded.
+
+**Fairness:** our models see data up to midnight; operators typically publish the morning before, hours
+earlier. So we also score **ARX, 2-day**, which sees *less* than the operator. A win that survives
+that is a real win.
+
+📖 Dixon et al., *Machine Learning in Finance* §2 (AR stability, p. 195); Jansen, *ML for Algorithmic
+Trading* ch. 9 (ARIMA); Brownlee, *Time Series Forecasting with Python*.
+""")
+    code("""
+%matplotlib inline
+import json, numpy as np, pandas as pd
+from pathlib import Path
+from matplotlib.figure import Figure
+from gridmining import forecast as fc, plot
+plot.style()
+""")
+    md("""
+## 2 · Check it against a known answer
+
+Simulate 20,000 steps of an AR(2) process with known weights, c = 5, φ₁ = 0.6, φ₂ = −0.2, and fit it
+back by least squares.
+""")
+    code("""
+rng = np.random.default_rng(0)
+y = np.zeros(20_000)
+for t in range(2, len(y)):
+    y[t] = 5 + 0.6 * y[t - 1] - 0.2 * y[t - 2] + rng.normal()
+c_, p1, p2 = fc.fit_ar(y, 2)
+print(f"fitted c = {c_:.2f} (5), φ1 = {p1:.3f} (0.6), φ2 = {p2:.3f} (−0.2)")
+""")
+    md("""
+## 3 · Mini-project: day-ahead demand for four big operators, every day of 2025
+
+Forecasts come from `scripts/run_forecasts.py` (about 5 minutes per operator on one CPU core); this
+notebook scores them. Every model is scored on the **same** days: those where all models produced a
+forecast. Rolling SARIMA occasionally fails to fit or explodes to absurd values; those days are dropped
+for everyone, and counted.
+
+### First, check the yardstick: is the operator's forecast lined up with the actuals?
+
+A first scoring pass made ARX look far better than two operators. Before believing that, we checked
+the baseline. Shifting each operator's published forecast by −2…+2 hours showed:
+- **PJM's is stamped one hour early in EIA-930:** shifting it by one hour cuts its error by a third.
+- **CAISO's doesn't measure the same thing as its reported demand at midday** (below).
+
+The shift is now chosen per operator on **2024** data and applied to 2025, so the test year never picks it.
+""")
+    code("""
+F = pd.read_parquet("../results/forecasts_2025.parquet")
+print("operator forecast shift chosen on 2024 (hours):", F.groupby("ba").operator_shift_h.first().to_dict())
+op = F[(F.model == "operator") & (F.ba == "CISO")]
+bias = ((op.actual - op.forecast) / op.forecast * 100).groupby(op.hour).mean()
+f = Figure(figsize=(8, 2.6)); ax = f.subplots()
+ax.bar(bias.index, bias.values, color=plot.SERIES[0], width=0.8)
+ax.axhline(0, color=plot.MUTED, lw=1)
+ax.set(title="CAISO 2025: reported demand vs the operator's forecast, by hour", xlabel="hour ending (local)", ylabel="actual above forecast (%)")
+f
+""")
+    md("""
+At night the two agree within a few percent; at midday reported demand runs **~25–30% above** CAISO's
+own forecast, every day, all year. That's too systematic to be forecasting error. The two numbers
+almost certainly count different things at midday, which fits lesson 5's unexplained midday rise
+(something counted in reported demand but not forecast, such as storage charging; **not verified**).
+CAISO is therefore shown but **left out of the "beat the operator" headline**.
+""")
+    code("""
+F["abs_err"] = (F.actual - F.forecast).abs()
+F["ape"] = F.abs_err / F.actual
+n_models = F.model.nunique()
+complete = F.groupby(["ba", "date"]).model.nunique().eq(n_models)
+keep = complete[complete].index
+G = F.set_index(["ba", "date"]).loc[keep].reset_index()
+print("days scored per operator (all models present):", G.groupby("ba").date.nunique().to_dict())
+print("days dropped because some model had no forecast:", (~complete).groupby("ba").sum().to_dict())
+score = G.groupby(["ba", "model"]).agg(MAPE=("ape", "mean"), MAE=("abs_err", "mean"), scale=("scale", "first"))
+score["MASE"] = score.MAE / score.scale
+ORDER = ["naive_24", "naive_168", "holt_winters", "sarima", "arx", "arx_2day", "operator"]
+table = score.MAPE.unstack("model")[ORDER]
+(table * 100).round(2).rename_axis(columns="MAPE %")
+""")
+    code("""
+mase = score.MASE.unstack("model")[ORDER]
+f = Figure(figsize=(8.5, 3.2)); ax = f.subplots()
+models = list(mase.columns); x = np.arange(len(mase.index)); wbar = 0.12
+for k, m in enumerate(models):
+    ax.bar(x + (k - 3) * wbar, mase[m], wbar * 0.9, color=plot.SERIES[k], label=m)
+ax.axhline(1, color=plot.TEXT, lw=1, ls="--")
+ax.set_xticks(x, mase.index)
+ax.set(title="MASE by operator (below 1 beats 'same hour last week')", ylabel="MASE")
+ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1), fontsize=8)
+f.tight_layout()
+f
+""")
+    md("""
+### The pre-registered comparison: ARX vs the operator, with error bars
+
+Daily MAE difference (ARX − operator), resampled over days (2,000 bootstrap draws). A 95% interval
+entirely above 0 means the operator is reliably better; entirely below 0 means ARX is.
+""")
+    code("""
+daily = G.groupby(["ba", "date", "model"]).abs_err.mean().unstack("model")
+rng = np.random.default_rng(0)
+rows = []
+for ba, d in daily.groupby(level="ba"):
+    for ours, other in (("arx", "operator"), ("arx_2day", "operator"), ("arx", "naive_168")):
+        diff = (d[ours] - d[other]).to_numpy()
+        boot = rng.choice(diff, (2000, len(diff))).mean(1)
+        rows.append({"operator": ba + (" (definition mismatch)" if ba == "CISO" else ""), "comparison": f"{ours} − {other}",
+                     "mean MAE diff (MW)": diff.mean(),
+                     "95% CI low": np.percentile(boot, 2.5), "95% CI high": np.percentile(boot, 97.5),
+                     "days ARX better": f"{(diff < 0).mean():.0%}"})
+pd.DataFrame(rows).round(0)  # negative = ours better
+""")
+    md("""
+### Where do we lose? Holidays and the hardest days
+""")
+    code("""
+from pandas.tseries.holiday import USFederalHolidayCalendar
+hol = set(USFederalHolidayCalendar().holidays("2025-01-01", "2025-12-31"))
+G["holiday"] = G.date.isin(hol)
+H = G[G.ba != "CISO"]
+by_hol = H.groupby(["holiday", "model"]).ape.mean().unstack("model")[["naive_168", "arx", "arx_2day", "operator"]] * 100
+print("MAPE % on federal holidays vs other days (ERCOT, MISO, PJM):")
+print(by_hol.rename(index={False: "normal day", True: "holiday"}).round(2).to_string())
+
+worst = daily.reset_index().query("ba != 'CISO'").assign(gap=lambda d: d.arx - d.operator)
+worst = worst.sort_values("gap", ascending=False).head(8)
+print("days where ARX trails the operator most (daily MAE, MW):")
+print(worst[["ba", "date", "arx", "operator", "gap"]].round({"arx": 0, "operator": 0, "gap": 0}).to_string(index=False))
+""")
+    md("""
+## 4 · Where industry uses it
+
+Everywhere a plan depends on tomorrow: grid operators commit generators a day ahead; utilities buy
+energy; retailers stock shelves; call centres staff shifts; cloud teams provision servers. Classic
+models (seasonal naive, ARIMA, exponential smoothing) remain the **baselines every forecasting team
+must beat**. They're fast and explainable, and often surprisingly hard to beat without new information
+such as weather.
+
+**Takeaways:**
+- **ARX, a from-scratch autoregression with a weekday effect, was the best classical model everywhere:**
+  2.3–3.3% MAPE, against 3.9–4.8% for SARIMA and Holt-Winters and 4.1–8.7% for the naive baselines.
+  Per-hour structure plus last week beat the heavier machinery.
+- **The operators still win, fairly.** With the same information timing, ERCOT's and PJM's forecasts beat
+  ARX (by 486 and 374 MW per day on average, 95% intervals clear of zero), and MISO is a tie. Given
+  *less* information than the operators (ARX 2-day), we lose everywhere. The gap concentrates on holidays
+  and weather swings (cold snaps, heat): **weather is the missing input**, not a better time-series trick.
+- **Check the yardstick before celebrating.** A first pass "beat" two operators. One forecast was stamped
+  an hour early in EIA-930 (PJM), and one measured something different from reported demand at midday
+  (CAISO, about +29% at noon). Both were data problems, not wins. The shift is now chosen on the previous
+  year, and CAISO is excluded from the headline.
+- **Rolling SARIMA is fragile at scale:** 7 of ~1,400 operator-days failed to fit or exploded, and are
+  dropped for every model so the comparison stays like-for-like.
+""")
+    return c
+
+
+def lesson_08():
+    c = []
+    md = lambda s: c.append(nbf.v4.new_markdown_cell(s.strip()))  # noqa: E731
+    code = lambda s: c.append(nbf.v4.new_code_cell(s.strip()))  # noqa: E731
+
+    md("""
+# 8 · Hidden Markov models: regimes you can't see directly
+
+**The idea:** the grid is in some hidden *regime* (calm, normal, stressed) that you never observe
+directly. You only see its symptoms, each day: how unusual demand was, how far off the forecast was.
+An HMM has two parts:
+- **Transitions (A):** how regimes follow each other. Stressed days tend to cluster, so "stay stressed"
+  should be likely.
+- **Emissions:** what each regime's days look like. Here, each regime has its own bell curve over the
+  daily symptoms.
+
+**The three classic problems:**
+1. **How likely is this sequence?** The *forward* algorithm sums over every possible regime path
+   efficiently: αₜ(j) = bⱼ(xₜ) · Σᵢ αₜ₋₁(i)·aᵢⱼ.
+2. **Which regimes most likely produced it?** *Viterbi*: the same recursion with **max** instead of
+   sum, plus back-pointers to read off the best path.
+3. **What are A and the bell curves?** *Baum–Welch* (EM): guess, compute regime probabilities with
+   forward–backward, re-estimate, repeat. The likelihood never goes down, but it can stop at a
+   local optimum, so restart from several random guesses.
+
+**Common mistakes:**
+- Multiplying thousands of probabilities underflows to 0.0, so everything here runs on log-probabilities.
+- Regime "2" in one run can be regime "0" in another (label switching). Name regimes by what their days
+  look like, never by their number.
+
+📖 Jurafsky & Martin (2008) ch. 6: the forward trellis (p. 12 of the chapter), Viterbi (p. 15).
+""")
+    code("""
+%matplotlib inline
+import numpy as np, pandas as pd
+from itertools import permutations
+from matplotlib.figure import Figure
+from matplotlib.colors import ListedColormap
+from gridmining import decompose, eia, forecast as fc, hmm, plot
+plot.style()
+REGIME_COLORS = ["#86b6ef", "#2a78d6", "#104281"]  # one hue, light -> dark = calm -> stressed (ordered)
+""")
+    md("""
+## 2 · Check it against a known answer
+
+Simulate 2,000 steps from a 3-regime HMM with chosen transitions and bell curves, fit an HMM to the
+observations alone, then compare. Labels are matched first: the fitted model may call regime 0 "2".
+""")
+    code("""
+PI = np.array([0.6, 0.3, 0.1])
+A = np.array([[0.95, 0.04, 0.01], [0.10, 0.85, 0.05], [0.20, 0.10, 0.70]])
+MU = np.array([[0.0, 0.0], [3.0, 1.0], [-2.0, 4.0]]); SD = np.array([[1.0, 1.0], [0.8, 0.8], [1.2, 1.0]])
+states, X = hmm.sample(PI, A, MU, SD, 2_000, seed=0)
+m = hmm.GaussianHMM(3, seed=1).fit(X, restarts=3)
+perm = list(min(permutations(range(3)), key=lambda p: np.abs(m.mu[list(p)] - MU).sum()))
+decoded = np.argsort(perm)[m.viterbi(X)]
+print("true means:", MU.tolist()); print("fitted    :", np.round(m.mu[perm], 2).tolist())
+print("stay-probabilities true", np.diag(A), "fitted", np.round(np.diag(m.A[np.ix_(perm, perm)]), 3))
+print(f"Viterbi path matches the true hidden regimes on {(decoded == states).mean():.1%} of steps; "
+      f"EM log-likelihood never decreased: {bool(np.all(np.diff(m.history_) > -1e-6))}")
+
+f = Figure(figsize=(8, 2.2)); ax = f.subplots()
+ax.step(range(300), states[:300], where="post", color=plot.SERIES[0], label="true regime")
+ax.step(range(300), decoded[:300] + 0.08, where="post", color=plot.SERIES[1], label="Viterbi (offset for visibility)")
+ax.set(title="Recovering hidden regimes from observations alone", xlabel="step", yticks=[0, 1, 2])
+ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.12), ncol=2)
+f
+""")
+    md("""
+## 3 · Mini-project: hidden regimes of the ERCOT (Texas) grid, 2019–2025
+
+Two daily symptoms, both about **surprise**, whatever its direction:
+- **|residual z|:** how far demand strayed from its usual daily and weekly pattern (lesson 4);
+- **forecast miss:** the operator's own day-ahead forecast error, in % (aligned as in lesson 6).
+
+Both are log-scaled and standardised, then a 3-regime HMM is fitted with several restarts. Regimes are
+named by their average surprise. Pre-specified checks: **Uri** (13–19 Feb 2021) and **Elliott**
+(22–26 Dec 2022) should land in the most stressed regime.
+""")
+    code("""
+df = eia.load(["ba", "utc", "demand", "demand_forecast"])
+def daily_symptoms(ba):
+    s = decompose.hourly(df, ba)
+    f = decompose.hourly(df, ba, column="demand_forecast")
+    f = f.shift(fc.best_lag(s, f))  # e.g. PJM's forecast is stamped an hour early (lesson 6)
+    z = pd.Series(decompose.robust_z(decompose.mstl(s).resid), index=s.index).abs()
+    ape = (s - f).abs() / f * 100
+    day = pd.DataFrame({"|residual z|": z.groupby(z.index.date).mean(), "forecast miss %": ape.groupby(ape.index.date).mean()}).dropna()
+    day.index = pd.to_datetime(day.index)
+    return day[day.index.year <= 2025]  # the last UTC hours of 2025 make a stray "2026" day
+def fit_regimes(day, seed=0):
+    X = np.log1p(day.to_numpy()); X = (X - X.mean(0)) / X.std(0)
+    m = hmm.GaussianHMM(3, seed=seed).fit(X, restarts=4, iters=100)
+    order = np.argsort(m.mu.sum(1))  # name by average surprise, not by EM's arbitrary label
+    rank = np.empty(3, int); rank[order] = np.arange(3)
+    out = day.assign(regime=rank[m.viterbi(X)])
+    return out, m.A[np.ix_(order, order)]
+NAMES = {0: "calm", 1: "normal", 2: "stressed"}
+ercot, A_e = fit_regimes(daily_symptoms("ERCO"))
+summary = ercot.groupby("regime").agg(days=("forecast miss %", "size"), **{"mean |residual z|": ("|residual z|", "mean"),
+                                       "mean forecast miss %": ("forecast miss %", "mean")}).rename(index=NAMES)
+print(summary.round(2).to_string())
+print("\\nchance of staying in the same regime tomorrow:", dict(zip(NAMES.values(), np.round(np.diag(A_e), 2))))
+""")
+    code("""
+def check(day, events):
+    for name, (a, b) in events.items():
+        print(f"{name}: " + ", ".join(f"{d:%d %b} {NAMES[r]}" for d, r in day.loc[a:b, "regime"].items()))
+    top = day.assign(score=day["|residual z|"].rank() + day["forecast miss %"].rank()).nlargest(30, "score")
+    print(f"30 most surprising days: {(top.regime == 2).mean():.0%} in the stressed regime")
+EVENTS = {"Winter Storm Uri": ("2021-02-13", "2021-02-19"), "Winter Storm Elliott": ("2022-12-22", "2022-12-26")}
+check(ercot, EVENTS)
+""")
+    code("""
+cal = ercot.regime.copy()
+years = sorted(cal.index.year.unique())
+grid = np.full((len(years), 366), np.nan)
+for d, r in cal.items():
+    grid[years.index(d.year), d.dayofyear - 1] = r
+f = Figure(figsize=(9, 2.8)); ax = f.subplots()
+ax.imshow(grid, aspect="auto", cmap=ListedColormap(REGIME_COLORS), interpolation="nearest", vmin=0, vmax=2)
+ax.set_yticks(range(len(years)), years); ax.grid(False)
+months = pd.date_range("2021-01-01", periods=12, freq="MS")
+ax.set_xticks(months.dayofyear - 1, months.strftime("%b"))
+ax.set_title("ERCOT regime by day (light = calm, dark = stressed)")
+f
+""")
+    md("""
+## 4 · The same model on PJM (mid-Atlantic)
+
+Uri was a Texas and central-US storm; Elliott hit the eastern US hard. If the regimes mean "stress",
+PJM should flag Elliott and not Uri. We also check *when* PJM's stressed days happen, by year, to see
+whether the regime marks events or a long stretch of something else.
+""")
+    code("""
+pjm, A_p = fit_regimes(daily_symptoms("PJM"))
+print(pjm.groupby("regime").agg(days=("forecast miss %", "size"), **{"mean |residual z|": ("|residual z|", "mean"),
+      "mean forecast miss %": ("forecast miss %", "mean")}).rename(index=NAMES).round(2).to_string())
+print("chance of staying in the same regime tomorrow:", dict(zip(NAMES.values(), np.round(np.diag(A_p), 3))))
+check(pjm, EVENTS)
+print("\\nshare of each year's days in the stressed regime:")
+print((pjm.groupby(pjm.index.year).regime.apply(lambda r: (r == 2).mean()) * 100).round(0).to_string())
+""")
+    md("""
+## 5 · Where industry uses it
+
+- **Speech recognition:** HMMs were the backbone for decades (sounds as hidden states).
+- **Language:** part-of-speech tagging, named entities (the classic Viterbi use).
+- **Finance:** market regimes (calm vs volatile), switching strategies by regime.
+- **Predictive maintenance:** hidden machine health states from vibration or temperature symptoms.
+- **Biology:** gene finding, protein families. **Wearables:** activity recognition from motion sensors.
+
+**Takeaways:**
+- **On known data the method works:** means and stay-probabilities recovered, the hidden path matched on
+  99.2% of steps, and the EM likelihood never decreased.
+- **ERCOT has a clean "stressed" regime:** about 15% of days, averaging twice the surprise of normal days.
+  It contains **every day of Uri and Elliott and all 30 most surprising days**, and the calendar shows it
+  is mostly a **winter** phenomenon. Regimes are sticky (about 80% chance of staying put the next day),
+  as stress should be.
+- **On PJM it's a broader state, not an event detector.** "Stressed" covers ~45% of days in every year,
+  so it separates the harder half of the year from the easier half. It still gets the geography right:
+  Elliott (east) is stressed, Uri (Texas) isn't. Same model, different grids, different meaning: name
+  regimes by what their days look like, per grid.
+- **Choose the symptoms carefully.** A first try with *signed* features found regimes of forecast
+  *bias* (long stretches when the operator ran high or low), not stress. Measuring the *size* of the
+  surprise, in either direction, is what made "stressed" appear.
+""")
+    return c
+
+
+LESSONS = {"01": ("01_reservoir.ipynb", lesson_01), "02": ("02_bloom.ipynb", lesson_02), "03": ("03_frequent.ipynb", lesson_03), "04": ("04_decompose.ipynb", lesson_04), "05": ("05_similarity.ipynb", lesson_05), "06": ("06_forecast.ipynb", lesson_06), "07": ("07_ngram.ipynb", lesson_07), "08": ("08_hmm.ipynb", lesson_08)}
 
 if __name__ == "__main__":
     for key in sys.argv[1:] or LESSONS:

@@ -15,19 +15,26 @@ It revisits University of Michigan SIADS 632 (*Data Mining II*): **streams** (da
 | 3 | Lossy counting / Count-Min | where do the data-quality problems come from? | [03](notebooks/03_frequent.ipynb) ✅ |
 | 4 | Decomposition | daily, weekly, yearly cycles, and what breaks them | [04](notebooks/04_decompose.ipynb) ✅ |
 | 5 | Dynamic time warping | day archetypes from demand-curve shapes | [05](notebooks/05_similarity.ipynb) ✅ |
-| 6 | Forecasting | can classic models beat the operators' own forecasts? | planned |
+| 6 | Forecasting | can classic models beat the operators' own forecasts? | [06](notebooks/06_forecast.ipynb) ✅ |
 | 7 | N-grams over SAX | the "grammar" of grid days | [07](notebooks/07_ngram.ipynb) ✅ |
-| 8 | Hidden Markov models | hidden normal / stressed / holiday regimes | planned |
+| 8 | Hidden Markov models | hidden calm / normal / stressed regimes | [08](notebooks/08_hmm.ipynb) ✅ |
 
 Each notebook: a plain-language refresher, the method built from scratch and **checked against a case
 with a known answer**, a mini-project on the grid, and where industry uses it. Use cases and projects for
 all eight: [docs/ROADMAP.md](docs/ROADMAP.md).
 
-## First result (technique 1)
+## What the eight lessons found
 
-3,848,038 reports streamed in 16 s while only 1,000 were held in memory. The sample matches the full
-data on who reported, when, and what demand they reported (KS test p = 0.36). A time-biased reservoir
-keeps a sample whose median age is 21 days, exactly the theory's ln 2 / λ.
+| # | headline |
+|---|---|
+| 1 | 3.85 M reports streamed in 16 s with 1,000 held: the sample matches the full data on who, when and what. |
+| 2 | 0.64 MB of bits replaced a 49.6 MB set (78× smaller); 0.16% of new reports wrongly skipped, as the formula predicted. |
+| 3 | The data-quality hot spots are a few operators' **forecast fields** (FPC misses its own forecast by >10% in ~99% of hours): broken baselines, flagged for lesson 6. At 815 keys, exact counting beat the sketches on memory, an honest "when not to use it". |
+| 4 | Trend + daily + weekly cycles explain 96% of ERCOT's variation. Winter Storms Elliott and Uri surface as residuals; PJM had one value of ~2.1 billion MW (likely a 2³¹ overflow placeholder) that had to be cleaned first. |
+| 5 | Plain Euclidean distance beat dynamic time warping at telling grid days apart (timing *is* the signal); DTW won at finding shifted copies (36% vs 1%). CAISO's day archetypes reveal a 2024–25 rise in midday demand that the data can't yet explain. |
+| 6 | A from-scratch autoregression beat SARIMA and Holt-Winters everywhere (2.3–3.3% MAPE), but **the operators' own forecasts win fairly** where comparable. Weather is the missing input. Two "wins" turned out to be data problems: a forecast stamped an hour early (PJM) and one measuring something different at midday (CAISO). |
+| 7 | Kneser–Ney smoothing stays stable where add-1 collapses as context grows; tomorrow's day shape is mostly "same as yesterday" (69% vs 66% on ERCOT). |
+| 8 | A from-scratch HMM finds an ERCOT "stressed" regime (~15% of days, mostly winter) containing all of Uri, all of Elliott and the 30 most surprising days. |
 
 ## Run it
 

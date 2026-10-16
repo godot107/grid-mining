@@ -42,9 +42,13 @@ def day_matrix(s: pd.Series) -> pd.DataFrame:
     return m
 
 
-def arx_features(M: pd.DataFrame, day: pd.Timestamp) -> np.ndarray | None:
-    """Per-hour feature matrix (24 x k) for forecasting `day` from earlier rows only."""
-    d1, d7 = day - pd.Timedelta(days=1), day - pd.Timedelta(days=7)
+def arx_features(M: pd.DataFrame, day: pd.Timestamp, gap: int = 1) -> np.ndarray | None:
+    """Per-hour feature matrix (24 x k) for forecasting `day` from earlier rows only.
+
+    gap=1: data through the end of the previous day (midnight). gap=2: only through the end of the day
+    before that, i.e. LESS information than an operator publishing on the morning before.
+    """
+    d1, d7 = day - pd.Timedelta(days=gap), day - pd.Timedelta(days=7)
     if d1 not in M.index or d7 not in M.index:
         return None
     y1, y7 = M.loc[d1].to_numpy(), M.loc[d7].to_numpy()
@@ -56,14 +60,14 @@ def arx_features(M: pd.DataFrame, day: pd.Timestamp) -> np.ndarray | None:
     return np.column_stack([np.ones(24), y1, y7, np.full(24, y1[-1]), np.full(24, y1.mean()), np.tile(wd, (24, 1))])
 
 
-def arx_forecast(M: pd.DataFrame, day: pd.Timestamp, window: int = 365) -> np.ndarray | None:
-    x_day = arx_features(M, day)
+def arx_forecast(M: pd.DataFrame, day: pd.Timestamp, window: int = 365, gap: int = 1) -> np.ndarray | None:
+    x_day = arx_features(M, day, gap)
     if x_day is None:
         return None
-    hist = M.loc[day - pd.Timedelta(days=window):day - pd.Timedelta(days=1)]
+    hist = M.loc[day - pd.Timedelta(days=window):day - pd.Timedelta(days=gap)]
     feats, targets = [], []
     for d in hist.index:
-        f = arx_features(M, d)
+        f = arx_features(M, d, gap)
         y = M.loc[d].to_numpy()
         if f is not None and not np.isnan(y).any():
             feats.append(f); targets.append(y)
@@ -82,19 +86,33 @@ class SarimaDayAhead:
         self.order, self.seasonal, self.window, self.refit_days = order, seasonal, window_hours, refit_days
         self.res, self.age = None, 0
 
-    def forecast(self, history: pd.Series) -> np.ndarray:
+    failures = 0
+
+    def forecast(self, history: pd.Series) -> np.ndarray | None:
+        """None when the model can't be estimated on this window (counted in .failures): rolling SARIMA
+        fits occasionally land on unstable parameters and the Kalman filter can't initialise."""
         from statsmodels.tsa.statespace.sarimax import SARIMAX
 
         y = history.iloc[-self.window:].interpolate(limit_direction="both").to_numpy()
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            if self.res is None or self.age >= self.refit_days:
-                self.res = SARIMAX(y, order=self.order, seasonal_order=self.seasonal).fit(disp=False)
-                self.age = 0
-            else:
-                self.res = self.res.apply(y)
-            self.age += 1
-            return self.res.forecast(24)
+            for attempt in ("reuse", "refit"):
+                try:
+                    if attempt == "refit" or self.res is None or self.age >= self.refit_days:
+                        self.res = SARIMAX(y, order=self.order, seasonal_order=self.seasonal).fit(disp=False)
+                        self.age = 0
+                    else:
+                        self.res = self.res.apply(y)
+                    self.age += 1
+                    out = self.res.forecast(24)
+                    recent = y[-168:]
+                    # an exploding fit can be finite yet absurd: reject anything far outside last week's range
+                    if np.isfinite(out).all() and out.min() > 0.5 * recent.min() and out.max() < 1.5 * recent.max():
+                        return out
+                except (np.linalg.LinAlgError, ValueError):
+                    pass
+            self.res, self.failures = None, self.failures + 1
+            return None
 
 
 class HoltWintersDayAhead:
@@ -117,6 +135,12 @@ class HoltWintersDayAhead:
                 fit = model.fit(optimized=False, **self.params)
             self.age += 1
             return fit.forecast(24)
+
+
+def best_lag(actual: pd.Series, fcst: pd.Series, lags=range(-2, 3)) -> int:
+    """Hour shift that best aligns a published forecast with actuals (chosen on a PAST year only)."""
+    err = {k: ((actual - fcst.shift(k)).abs() / actual).mean() for k in lags}
+    return min(err, key=err.get)
 
 
 def mase_scale(M: pd.DataFrame, year: int) -> float:
