@@ -455,7 +455,176 @@ f
     return c
 
 
-LESSONS = {"01": ("01_reservoir.ipynb", lesson_01), "02": ("02_bloom.ipynb", lesson_02), "03": ("03_frequent.ipynb", lesson_03)}
+def lesson_04():
+    c = []
+    md = lambda s: c.append(nbf.v4.new_markdown_cell(s.strip()))  # noqa: E731
+    code = lambda s: c.append(nbf.v4.new_code_cell(s.strip()))  # noqa: E731
+
+    md("""
+# 4 · Decomposition: what's normal, and what isn't
+
+**The idea:** split a series into parts you can explain, and look at what's left over.
+
+&nbsp;&nbsp;&nbsp;&nbsp;**demand = trend + daily cycle + weekly cycle + residual**
+
+- **Trend:** the slow drift: growth, and here also the summer/winter swing (too slow to be a "cycle"
+  over a few weeks).
+- **Seasonal parts:** shapes that repeat: the 24-hour day (morning ramp, evening peak) and the
+  168-hour week (weekends are lower).
+- **Residual:** what the regular patterns don't explain: weather extremes, outages, holidays, data errors.
+
+The classical method: trend = moving average over one period; seasonal = the average detrended value at
+each hour of the cycle. **MSTL** does this robustly for several periods at once (daily and weekly).
+
+**Common mistake:** an outlier is a big *residual*, not a big *value*. A record August afternoon is
+expected (it's August, it's 5 pm). 60 GW on a mild Sunday night would be the anomaly. We score residuals
+with a **robust z** (median and MAD), so the outliers don't distort their own yardstick.
+
+📖 Brownlee, *Intro to Time Series Forecasting with Python* ch. 12; Vishwas & Patel ch. 1 (p. 15);
+Aggarwal ch. 14.
+""")
+    code("""
+%matplotlib inline
+import numpy as np, pandas as pd
+from matplotlib.figure import Figure
+from gridmining import decompose, eia, plot
+plot.style()
+""")
+    md("""
+## 2 · Check it against a known answer
+
+120 days of synthetic hourly data: a slow trend, a known daily shape, noise, and **three planted
+outliers**. The classical decomposition, written from scratch, should give back the shape and find
+exactly those three hours.
+""")
+    code("""
+rng = np.random.default_rng(0)
+n, period = 24 * 120, 24
+t = np.arange(n)
+shape = 10 * np.sin(2 * np.pi * t / period) + 4 * np.cos(4 * np.pi * t / period)
+y = 100 + 0.01 * t + shape + rng.normal(0, 1, n)
+planted = [500, 1500, 2300]
+y[planted] += [25, -30, 20]
+d = decompose.classical(y, period)
+z = decompose.robust_z(d["resid"])
+found = sorted(np.argsort(np.nan_to_num(np.abs(z)))[-3:])
+ok = ~np.isnan(d["resid"])
+print(f"daily shape recovered: correlation {np.corrcoef(d['seasonal'][ok], shape[ok])[0, 1]:.4f}; "
+      f"planted outliers at {planted}, top-3 |z| at {found}")
+
+f = Figure(figsize=(8, 2.6)); ax = f.subplots()
+ax.plot(t[:24 * 3], shape[:24 * 3], color=plot.SERIES[0], label="true daily shape")
+ax.plot(t[:24 * 3], d["seasonal"][:24 * 3], color=plot.SERIES[1], ls="--", label="recovered")
+ax.set(title="The seasonal part comes back", xlabel="hour", ylabel="MW (synthetic)")
+ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.08), ncol=2)
+f
+""")
+    md("""
+## 3 · Mini-project: the anatomy of ERCOT (Texas) demand, 2019–2025
+
+Hourly demand in local time. One cleaning step first: **impossible values** are reporting errors,
+not anomalies. Zero or negative demand, and anything outside 0.25×–3× the surrounding two weeks'
+median, become gaps. (The extreme case is in PJM, below.)
+""")
+    code("""
+df = eia.load(["ba", "utc", "demand"])
+s = decompose.hourly(df, "ERCO")
+d = decompose.mstl(s)
+d["z"] = decompose.robust_z(d.resid)
+print(f"{len(s):,} hours, {int(s.isna().sum())} unusable; residual sd {d.resid.std():,.0f} MW "
+      f"vs demand sd {s.std():,.0f} MW: the patterns explain {1 - d.resid.var() / s.var():.0%} of the variation")
+
+wk = d.loc["2023-07-10":"2023-07-23"]
+f = Figure(figsize=(8, 5)); axs = f.subplots(3, 1, sharex=True)
+axs[0].plot(wk.index, wk.observed, color=plot.SERIES[0]); axs[0].set_title("Observed demand (MW), two weeks of July 2023")
+axs[1].plot(wk.index, wk.seasonal_24, color=plot.SERIES[0]); axs[1].set_title("Daily cycle")
+axs[2].plot(wk.index, wk.seasonal_168, color=plot.SERIES[0]); axs[2].set_title("Weekly cycle (weekends lower)")
+f.tight_layout()
+f
+""")
+    md("""
+### Do the biggest residuals land on known events?
+
+Pre-specified before looking: **Winter Storm Uri** (13–19 Feb 2021, ERCOT) and **Winter Storm Elliott**
+(23–25 Dec 2022, eastern US). Other top days are listed as found, not pre-specified.
+""")
+    code("""
+KNOWN = {"Winter Storm Uri": ("2021-02-13", "2021-02-19"), "Winter Storm Elliott": ("2022-12-23", "2022-12-25")}
+def label(day):
+    for name, (a, b) in KNOWN.items():
+        if pd.Timestamp(a).date() <= day <= pd.Timestamp(b).date():
+            return name
+    return "found, not pre-specified"
+day = d.groupby(d.index.date).agg(z=("z", "mean"), demand=("observed", "mean"))
+top = day.reindex(day.z.abs().sort_values(ascending=False).index).head(10)
+top.assign(event=[label(x) for x in top.index]).round({"z": 1, "demand": 0})
+""")
+    code("""
+uri = day.loc[pd.Timestamp("2021-02-10").date():pd.Timestamp("2021-02-22").date()]
+f = Figure(figsize=(8, 2.8)); ax = f.subplots()
+ax.bar([str(x)[5:] for x in uri.index], uri.z, color=[plot.SERIES[0] if v >= 0 else plot.SERIES[1] for v in uri.z], width=0.8)
+ax.axhline(0, color=plot.MUTED, lw=1)
+ax.set(title="Uri in the residual: a surge, then demand that couldn't be served", ylabel="mean daily residual (robust z)")
+f
+""")
+    md("""
+**Reading Uri:** demand surged as the cold arrived (13–14 Feb, z ≈ +3 to +5), then dropped *below*
+normal on 15–17 Feb while it was still freezing. Demand can't fall in a deep freeze; what fell was
+**served** demand, because the grid ran rotating outages. The decomposition knows nothing about
+temperature, so it can't say how much demand went unserved. It does show *when* the grid stopped
+behaving like itself.
+
+### The common mistake, shown: the same value can be normal or an anomaly
+""")
+    code("""
+month = pd.to_datetime(pd.Series(day.index, index=day.index)).dt.month
+summer = day[month.isin([6, 7, 8, 9])].sort_values("demand", ascending=False).head(5)
+winter = day[month.isin([12, 1, 2])].sort_values("demand", ascending=False).head(5)
+print("ERCOT's five highest-demand SUMMER days:"); print(summer.round({"z": 1, "demand": 0}).to_string())
+print("\\nERCOT's five highest-demand WINTER days:"); print(winter.round({"z": 1, "demand": 0}).to_string())
+""")
+    md("""
+Both lists sit around 70 GW. In August that's what the trend and cycles predict, so the residuals are
+ordinary. In January the same level is far outside the pattern, so the winter days are anomalies. Judge
+a value against what was *expected then*, not against the overall range.
+""")
+    md("""
+## 4 · PJM (13 states + DC): a data error, then Elliott
+""")
+    code("""
+raw = df[df.ba == "PJM"].set_index("utc").demand
+print(f"largest raw PJM value: {raw.max():,.0f} MW (≈ 2^31 − 1 = 2,147,483,647, likely a 32-bit integer overflow placeholder), "
+      f"typical {raw.median():,.0f} MW")
+sp = decompose.hourly(df, "PJM")
+dp = decompose.mstl(sp)
+dp["z"] = decompose.robust_z(dp.resid)
+dayp = dp.groupby(dp.index.date).agg(z=("z", "mean"), demand=("observed", "mean"))
+topp = dayp.reindex(dayp.z.abs().sort_values(ascending=False).index).head(8)
+topp.assign(event=[label(x) for x in topp.index]).round({"z": 1, "demand": 0})
+""")
+    md("""
+## 5 · Where industry uses it
+
+- **Utilities and grid operators:** load studies, weather normalisation, spotting meter and telemetry errors.
+- **Retail and supply chain:** separate promotion effects from weekly and holiday seasonality.
+- **Web and IT operations:** alert on residuals, so a Monday-morning traffic peak doesn't page anyone.
+- **Finance and economics:** seasonally adjusted series (unemployment, retail sales) are exactly this.
+
+**Takeaways:**
+- **Three regular patterns explain 96% of ERCOT's hourly variation:** trend, the daily cycle and the
+  weekly cycle. The other 4% is where the stories are.
+- **Both pre-specified storms surface.** Elliott is ERCOT's top residual day and PJM's (z 6.7 and 4.9).
+  Uri shows as a surge then a collapse in served demand, the signature of rotating outages.
+  Other top days (e.g. PJM 31 Jan 2019, the timing of that winter's polar vortex) weren't pre-specified,
+  so they're leads, not results.
+- **Clean before you detect.** One raw PJM value was ~2.1 billion MW (24,000× normal), almost
+  certainly an integer-overflow placeholder. Left in, it was every "anomaly" PJM had. Impossible values
+  are a data-quality job; residuals are for surprises that are physically possible.
+""")
+    return c
+
+
+LESSONS = {"01": ("01_reservoir.ipynb", lesson_01), "02": ("02_bloom.ipynb", lesson_02), "03": ("03_frequent.ipynb", lesson_03), "04": ("04_decompose.ipynb", lesson_04)}
 
 if __name__ == "__main__":
     for key in sys.argv[1:] or LESSONS:
