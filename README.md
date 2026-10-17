@@ -31,10 +31,10 @@ all eight: [docs/ROADMAP.md](docs/ROADMAP.md).
 | 2 | 0.64 MB of bits replaced a 49.6 MB set (78× smaller); 0.16% of new reports wrongly skipped, as the formula predicted. |
 | 3 | The data-quality hot spots are a few operators' **forecast fields** (FPC misses its own forecast by >10% in ~99% of hours): broken baselines, flagged for lesson 6. At 815 keys, exact counting beat the sketches on memory, an honest "when not to use it". |
 | 4 | Trend + daily + weekly cycles explain 96% of ERCOT's variation. Winter Storms Elliott and Uri surface as residuals; PJM had one value of ~2.1 billion MW (likely a 2³¹ overflow placeholder) that had to be cleaned first. |
-| 5 | Plain Euclidean distance beat dynamic time warping at telling grid days apart (timing *is* the signal); DTW won at finding shifted copies (36% vs 1%). CAISO's day archetypes reveal a 2024–25 rise in midday demand that the data can't yet explain. |
-| 6 | A from-scratch autoregression beat SARIMA and Holt-Winters everywhere (2.3–3.3% MAPE), but **the operators' own forecasts win fairly** where comparable. Weather is the missing input. Two "wins" turned out to be data problems: a forecast stamped an hour early (PJM) and one measuring something different at midday (CAISO). |
-| 7 | Kneser–Ney smoothing stays stable where add-1 collapses as context grows; tomorrow's day shape is mostly "same as yesterday" (69% vs 66% on ERCOT). |
-| 8 | A from-scratch HMM finds an ERCOT "stressed" regime (~15% of days, mostly winter) containing all of Uri, all of Elliott and the 30 most surprising days. |
+| 5 | Plain Euclidean distance beat dynamic time warping at telling grid days apart (timing *is* the signal); DTW won at finding shifted copies (24% vs 0.3%). CAISO's day archetypes reveal a 2024–25 rise in midday demand that the data can't yet explain. |
+| 6 | A from-scratch autoregression beat SARIMA and Holt-Winters everywhere (2.3–3.2% MAPE), but **the operators' own forecasts win fairly** where comparable. Weather is the missing input. Two "wins" turned out to be data problems: a forecast stamped an hour early (PJM) and one measuring something different at midday (CAISO). |
+| 7 | Kneser–Ney smoothing stays stable where add-1 collapses once the model remembers more than a day. Predicting tomorrow's day shape beats "same as yesterday" on ERCOT (56% vs 47%) but loses on CAISO (39% vs 42%), whose day shapes changed after the training years. |
+| 8 | A from-scratch HMM finds an ERCOT "stressed" regime (~14% of days, mostly winter) containing all of Uri, all of Elliott and the 30 most surprising days. |
 
 ## Run it
 

@@ -19,18 +19,26 @@ TZ = {"ERCO": "America/Chicago", "PJM": "America/New_York", "CISO": "America/Los
 
 
 def hourly(df: pd.DataFrame, ba: str, column: str = "demand", max_gap: int = 6) -> pd.Series:
-    """One BA's hourly series on a complete UTC grid, gaps up to max_gap hours interpolated, in local time.
+    """One BA's hourly series on a complete hourly grid, in local time, indexed by the hour's START.
+
+    EIA-930 stamps each value at the END of its hour; shifting back one hour makes a local day's 24 values
+    the hours 00:00-24:00 of that day, and column k of `forecast.day_matrix` the hour ending k+1.
 
     Physically impossible values are reporting errors, not anomalies to find, so they become gaps:
-    zero/negative demand, and anything outside 0.25x-3x the surrounding 2-week median (e.g. PJM
-    reported ~70 million MW in Oct 2021, ~500x its real demand).
+    zero/negative demand, and anything outside 0.25x-3x the PAST 2-week median (trailing, so cleaning never
+    looks ahead; PJM reported ~2.1 billion MW in Oct 2021, ~24,000x its real demand). Gaps of up to
+    max_gap hours are interpolated; longer gaps stay entirely missing.
     """
     s = df.loc[df.ba == ba].set_index("utc")[column].astype(float)
+    s.index = s.index - pd.Timedelta(hours=1)
     s = s.where(s > 0)
-    med = s.rolling("14D", center=True, min_periods=24).median()
-    s = s.where((s > 0.25 * med) & (s < 3 * med))
+    med = s.rolling("14D", min_periods=24).median()
+    s = s.where(med.isna() | ((s > 0.25 * med) & (s < 3 * med)))  # first day: nothing to compare with yet
     full = pd.date_range(s.index.min(), s.index.max(), freq="h")
-    s = s.reindex(full).interpolate(limit=max_gap, limit_area="inside")
+    s = s.reindex(full)
+    gap = s.isna()
+    run = gap.groupby((~gap).cumsum()).transform("sum")  # length of the missing run each hour belongs to
+    s = s.interpolate(limit_area="inside").where(~gap | (run <= max_gap))
     return s.tz_convert(TZ.get(ba, "UTC"))
 
 

@@ -66,7 +66,7 @@ That's exactly the kind of result to distrust. So before believing it, I checked
 shift is now chosen on 2024 data and applied to 2025, so the test year never picks its own correction.
 
 **CAISO's forecast measures something different at midday.** At night, California's forecast and its
-reported demand agree within a few percent. At midday, reported demand runs 25–30% *above* the forecast,
+reported demand agree within a few percent. From late morning to mid-afternoon, reported demand runs 23–28% *above* the forecast,
 on every day, all year.
 
 ![CAISO 2025: reported demand vs the operator's forecast, by hour](https://raw.githubusercontent.com/godot107/grid-mining/master/reports/caiso-forecast-mismatch.png)
@@ -83,21 +83,22 @@ With the yardstick fixed, the picture changes:
 
 | Average error, 2025 (MAPE) | naive (last week) | Holt-Winters | SARIMA | **ARX (mine)** | **operator** |
 |---|---|---|---|---|---|
-| ERCOT (Texas) | 8.7% | 5.0% | 4.2% | 3.3% | **2.5%** |
-| PJM (mid-Atlantic) | 8.5% | 4.7% | 4.6% | 2.8% | **2.5%** |
-| MISO (Midwest) | 7.4% | 4.1% | 3.9% | **2.3%** | **2.4%** |
+| ERCOT (Texas) | 8.7% | 5.0% | 4.2% | 3.2% | **2.5%** |
+| PJM (mid-Atlantic) | 8.4% | 4.7% | 4.6% | 2.7% | **2.5%** |
+| MISO (Midwest) | 7.5% | 4.1% | 4.0% | **2.3%** | **2.4%** |
 
 Three things stand out.
 
-**The simple model I wrote beat the textbook machinery everywhere.** ARX had 2.3–3.3% error against 3.9–5.0% for
+**The simple model I wrote beat the textbook machinery everywhere.** ARX had 2.3–3.2% error against 4.0–5.0% for
 SARIMA and Holt-Winters. Its structure (each hour of the day has its own pattern, and last week is a
 strong guide) fits grid demand better than a general-purpose model does.
 
 **The operators still win, and the win is reliable.** I resampled the daily differences to put error bars
 on them:
 
-- **ERCOT and PJM:** the operators beat ARX by 486 and 374 MW per day on average, with 95% intervals
-  well clear of zero.
+- **ERCOT and PJM:** the operators beat ARX by 466 and 326 MW per day on average, with 95% intervals
+  clear of zero. Neighbouring days are alike (a cold week is hard for everyone), so I resampled whole
+  weeks rather than single days. That widens the intervals honestly, and they still exclude zero.
 - **MISO:** a tie.
 
 **They win where weather moves demand.** On federal holidays and cold snaps, ARX's error jumps and the
@@ -173,14 +174,14 @@ on the clock. People wake, commute and cook at set hours, so *when* the peak hap
 a day what it is. DTW treats that timing as noise and throws it away.
 
 Where DTW did win was finding the same day shifted by an hour, as a timestamp bug or a daylight-saving
-mix-up would cause. It found the original 36% of the time. Plain distance found it 1.3% of the time.
+mix-up would cause. It found the original 24% of the time. Plain distance found it 0.3% of the time.
 
 Grouping California's days by shape also turned up an unexplained change:
 
 - **The solar "duck" curve took over.** Rooftop solar lowers metered demand at midday, so the day dips in
   the middle and peaks late in the evening. By 2023 that was the most common day shape.
 - **Then a "midday bump" shape grew.** It went from rare to the most common shape in 2025, while average
-  demand at noon rose by about 2.8 GW in two years.
+  demand at midday rose by about 2.7 GW in two years, after four flat years.
 
 That rise is the same midday gap that broke the CAISO forecast comparison. One plausible cause is
 California's fast-growing battery fleet charging on midday solar and being counted as demand. I haven't
@@ -197,11 +198,13 @@ word. Two results:
 
 - **Smoothing is everything once the model remembers more.** Smoothing means keeping some probability
   for combinations you haven't seen yet. The simple version (add-1) spread probability across all 81
-  possible words, most of which never happen, and got *worse* as the model remembered more days. The
-  smarter version (Kneser–Ney) stayed stable.
-- **Tomorrow mostly looks like today.** The best model predicted ERCOT's next day shape correctly 69% of
-  the time. Simply guessing "same as yesterday" managed 66%. What changes a day's shape is mostly weather
-  and holidays, and those aren't in the letters.
+  possible words, most of which never happen, and got *worse* once the model remembered more than a
+  day. The smarter version (Kneser–Ney) stayed stable.
+- **Whether it beats "same as yesterday" depends on the grid.** On ERCOT the model predicted the next
+  day's shape correctly 56% of the time, against 47% for simply guessing "same as yesterday". On
+  California it **lost**, 39% to 42%. It learned 2019–2024 habits, and by 2025 California's days had
+  changed shape (the solar story above). What changes a day's shape is mostly weather and holidays, and
+  those aren't in the letters.
 
 **8. Hidden Markov models: regimes you can't see directly.** Assume the grid is always in some hidden
 state (calm, normal or stressed) that you can't observe directly. You only see its symptoms each day: how
@@ -209,7 +212,7 @@ far demand strayed from its usual pattern, and how far off the operator's foreca
 standard algorithms from scratch. On simulated data with known hidden states, the model recovered the
 true state on 99.2% of days.
 
-On ERCOT it found a clean "stressed" state, about 15% of days and mostly in winter:
+On ERCOT it found a clean "stressed" state, about 14% of days and mostly in winter:
 
 - **Uri:** every day of the storm was flagged stressed.
 - **Elliott:** every day was flagged stressed.
@@ -236,14 +239,18 @@ not stress. Switching to the *size* of the surprise, whatever its direction, gav
 - **The fancy method doesn't always win.** DTW lost to plain distance. Sketches lost to exact counting.
   A from-scratch regression beat SARIMA. Each of these has a clear reason, and the reason is what's worth
   learning.
-- **Simple baselines are hard to beat.** "Same as yesterday" nearly matched the n-gram model, and the operators,
-  with weather data, beat every history-only model I built.
+- **Simple baselines are hard to beat.** "Same as yesterday" beat the n-gram model on California, and the
+  operators, with weather data, beat every history-only model I built.
 - **Name the events before you look.** Uri and Elliott were written down before any anomaly or regime
   method ran. That's what lets me say the methods found them, rather than that I found a story in the
   output.
 - **The data has its own bugs.** One overflow placeholder, one misaligned timestamp, one mismatched
   definition and five broken forecast fields, all in an official government dataset. Finding them was
   half the work.
+- **So do your own assumptions.** EIA stamps each value at the *end* of its hour. I had read the stamps
+  as the start, so every "day" in my analysis began an hour early, until a code review caught it. Fixing
+  it moved some numbers (the n-gram result on California flipped from a tie to a loss) and left every
+  main conclusion standing. The numbers in this post are the corrected ones.
 
 ---
 

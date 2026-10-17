@@ -613,7 +613,7 @@ topp.assign(event=[label(x) for x in topp.index]).round({"z": 1, "demand": 0})
 **Takeaways:**
 - **Three regular patterns explain 96% of ERCOT's hourly variation:** trend, the daily cycle and the
   weekly cycle. The other 4% is where the stories are.
-- **Both pre-specified storms surface.** Elliott is ERCOT's top residual day and PJM's (z 6.7 and 4.9).
+- **Both pre-specified storms surface.** Elliott is ERCOT's top residual day and PJM's (z 6.5 and 4.8).
   Uri shows as a surge then a collapse in served demand, the signature of rotating outages.
   Other top days (e.g. PJM 31 Jan 2019, the timing of that winter's polar vortex) weren't pre-specified,
   so they're leads, not results.
@@ -773,11 +773,11 @@ print(noon.groupby(noon.index.year).mean().round(0).to_string())
     md("""
 **An observed shift, not yet explained.** Two changes stand out (read the names off the legend,
 since cluster numbers are arbitrary):
-- The **deep midday dip with a late evening peak**, the classic solar "duck", grows to the most common
-  shape by 2023.
-- Then a **midday bump** shape goes from rare (1–7% of days in 2019–2022) to the most common in 2025,
-  while average demand at 12:00–14:00 rises from about 23.9 GW (2023) to 26.7 GW (2025) after four
-  flat years.
+- The **deep midday dip with a late (21:00) evening peak**, the classic solar "duck", grows to the most
+  common shape in 2023 (58% of days).
+- Then a **midday bump** shape goes from rare (1–9% of days in 2019–2022) to the most common in 2025
+  (67%), while average demand at 12:00–14:00 rises from about 23.6 GW (2023) to 26.4 GW (2025) after
+  four flat years at about 24.4 GW.
 
 The duck is what rooftop solar predicts: it lowers *metered* midday demand. The bump runs the other way.
 Possible causes, **none verified here**:
@@ -797,9 +797,9 @@ follow-up would compare CAISO's own load reports with storage dispatch data.
 - **Retail:** find products whose sales curves rhyme, even if their peaks fall in different weeks.
 
 **Takeaways:**
-- **Euclidean beat DTW at telling days apart**: 0.958 vs 0.941–0.953 for weekday vs weekend, 0.792
-  vs 0.770–0.776 for season. More warping did worse. On grid data, *when* things happen is the signal.
-- **DTW won where it should**: finding a day shifted by one hour, 36% vs 1.3%. Use it for alignment
+- **Euclidean beat DTW at telling days apart**: 0.955 vs 0.939–0.949 for weekday vs weekend, 0.802
+  vs 0.772–0.782 for season. More warping did worse. On grid data, *when* things happen is the signal.
+- **DTW won where it should**: finding a day shifted by one hour, 24% vs 0.3%. Use it for alignment
   and retrieval, when the same pattern can arrive early or late.
 - **Archetypes made a trend visible** that daily averages hide: the duck's spread through 2023, then a
   rise in midday demand that the data here can't yet explain. It's flagged as a lead, not a finding.
@@ -944,15 +944,17 @@ for ba, words in seqs.items():
 - **Manufacturing and maintenance:** typical orders of machine states and alarms.
 
 **Takeaways:**
-- **Smoothing is the whole game at longer contexts.** With add-1, perplexity gets *worse* as the model
-  remembers more days (ERCOT 3.6 → 6.2, CAISO 12.2 → 31.2): it spreads probability over all 81 words,
-  most of which never occur. Kneser–Ney holds steady (ERCOT ≈ 3.0, CAISO ≈ 11.2).
+- **Smoothing is the whole game at longer contexts.** With add-1, perplexity gets *worse* once the model
+  remembers more than a day (ERCOT 5.7 → 12.5, CAISO 10.8 → 31.5): it spreads probability over all 81
+  words, most of which never occur. Kneser–Ney holds steady (ERCOT ≈ 4.5, CAISO ≈ 8.5–9.1). With no
+  context at all (unigram) the two are about equal; smoothing only matters once counts get thin.
 - **One day of memory captures nearly everything.** Bigram ≈ trigram ≈ 4-gram under Kneser–Ney.
-- **ERCOT's days are far more regular than CAISO's** (≈ 3 vs ≈ 11 effective choices per day).
+- **ERCOT's days are more regular than CAISO's** (≈ 4.5 vs ≈ 9 effective choices per day).
   California's day shapes kept changing (lesson 5), so a model trained on 2019–2024 is often surprised by 2025.
-- **Beating "same as yesterday" is hard.** The trigram wins by 3 points on ERCOT (69.0% vs 65.9%) and is
-  indistinguishable on CAISO (40.0% vs 39.2%). Day *shape* is mostly persistent, and what changes it
-  (weather, holidays) isn't in the symbols. That's the honest ceiling of a symbols-only model.
+- **Beating "same as yesterday" depends on the grid.** On ERCOT the trigram wins clearly (55.5% vs 46.7%):
+  Texas days follow each other in learnable patterns. On CAISO it **loses** (38.9% vs 42.0%): the model
+  learned 2019–2024 habits, and 2025's day shapes had moved on (lesson 5). What changes a day's shape
+  (weather, holidays) isn't in the symbols, which is the honest ceiling of a symbols-only model.
 """)
     return c
 
@@ -1034,8 +1036,9 @@ print(f"fitted c = {c_:.2f} (5), φ1 = {p1:.3f} (0.6), φ2 = {p2:.3f} (−0.2)")
 
 Forecasts come from `scripts/run_forecasts.py` (about 5 minutes per operator on one CPU core); this
 notebook scores them. Every model is scored on the **same** days: those where all models produced a
-forecast. Rolling SARIMA occasionally fails to fit or explodes to absurd values; those days are dropped
-for everyone, and counted.
+forecast. A day drops out when any model has none: ARX needs yesterday and last week as complete days
+(daylight-saving days have 23 or 25 hours and don't count), and rolling SARIMA occasionally fails to fit or
+explodes to absurd values. Those days are dropped for everyone, and counted per model.
 
 ### First, check the yardstick: is the operator's forecast lined up with the actuals?
 
@@ -1058,8 +1061,8 @@ ax.set(title="CAISO 2025: reported demand vs the operator's forecast, by hour", 
 f
 """)
     md("""
-At night the two agree within a few percent; at midday reported demand runs **~25–30% above** CAISO's
-own forecast, every day, all year. That's too systematic to be forecasting error. The two numbers
+At night the two agree within a few percent; from 11:00 to 15:00 reported demand runs **~23–28% above**
+CAISO's own forecast, every day, all year. That's too systematic to be forecasting error. The two numbers
 almost certainly count different things at midday, which fits lesson 5's unexplained midday rise
 (something counted in reported demand but not forecast, such as storage charging; **not verified**).
 CAISO is therefore shown but **left out of the "beat the operator" headline**.
@@ -1073,6 +1076,9 @@ keep = complete[complete].index
 G = F.set_index(["ba", "date"]).loc[keep].reset_index()
 print("days scored per operator (all models present):", G.groupby("ba").date.nunique().to_dict())
 print("days dropped because some model had no forecast:", (~complete).groupby("ba").sum().to_dict())
+days = F.groupby(["ba", "date"]).model.unique().explode().to_frame().assign(one=1).pivot_table(
+    index=["ba", "date"], columns="model", values="one", fill_value=0)
+print("days missing, by model:"); print((days == 0).groupby("ba").sum().to_string())
 score = G.groupby(["ba", "model"]).agg(MAPE=("ape", "mean"), MAE=("abs_err", "mean"), scale=("scale", "first"))
 score["MASE"] = score.MAE / score.scale
 ORDER = ["naive_24", "naive_168", "holt_winters", "sarima", "arx", "arx_2day", "operator"]
@@ -1095,8 +1101,10 @@ f
     md("""
 ### The pre-registered comparison: ARX vs the operator, with error bars
 
-Daily MAE difference (ARX − operator), resampled over days (2,000 bootstrap draws). A 95% interval
-entirely above 0 means the operator is reliably better; entirely below 0 means ARX is.
+Daily MAE difference (ARX − operator), resampled 2,000 times. Neighbouring days are alike (a cold week is
+hard for every model), so resampling single days would make the intervals too narrow. We resample
+**whole weeks** instead (a moving-block bootstrap with 7-day blocks). A 95% interval entirely above 0
+means the operator is reliably better; entirely below 0 means ARX is.
 """)
     code("""
 daily = G.groupby(["ba", "date", "model"]).abs_err.mean().unstack("model")
@@ -1105,7 +1113,10 @@ rows = []
 for ba, d in daily.groupby(level="ba"):
     for ours, other in (("arx", "operator"), ("arx_2day", "operator"), ("arx", "naive_168")):
         diff = (d[ours] - d[other]).to_numpy()
-        boot = rng.choice(diff, (2000, len(diff))).mean(1)
+        n, L = len(diff), 7
+        starts = rng.integers(0, n - L + 1, (2000, -(-n // L)))
+        idx = (starts[:, :, None] + np.arange(L)).reshape(2000, -1)[:, :n]
+        boot = diff[idx].mean(1)
         rows.append({"operator": ba + (" (definition mismatch)" if ba == "CISO" else ""), "comparison": f"{ours} − {other}",
                      "mean MAE diff (MW)": diff.mean(),
                      "95% CI low": np.percentile(boot, 2.5), "95% CI high": np.percentile(boot, 97.5),
@@ -1140,18 +1151,20 @@ such as weather.
 
 **Takeaways:**
 - **ARX, a from-scratch autoregression with a weekday effect, was the best classical model everywhere:**
-  2.3–3.3% MAPE, against 3.9–4.8% for SARIMA and Holt-Winters and 4.1–8.7% for the naive baselines.
+  2.3–3.2% MAPE, against 4.0–5.0% for SARIMA and Holt-Winters and 4.2–8.7% for the naive baselines.
   Per-hour structure plus last week beat the heavier machinery.
 - **The operators still win, fairly.** With the same information timing, ERCOT's and PJM's forecasts beat
-  ARX (by 486 and 374 MW per day on average, 95% intervals clear of zero), and MISO is a tie. Given
+  ARX (by 466 and 326 MW per day on average; 95% intervals clear of zero even when whole weeks are
+  resampled), and MISO is a tie. Given
   *less* information than the operators (ARX 2-day), we lose everywhere. The gap concentrates on holidays
   and weather swings (cold snaps, heat): **weather is the missing input**, not a better time-series trick.
 - **Check the yardstick before celebrating.** A first pass "beat" two operators. One forecast was stamped
   an hour early in EIA-930 (PJM), and one measured something different from reported demand at midday
-  (CAISO, about +29% at noon). Both were data problems, not wins. The shift is now chosen on the previous
+  (CAISO, up to +28% around midday). Both were data problems, not wins. The shift is now chosen on the previous
   year, and CAISO is excluded from the headline.
-- **Rolling SARIMA is fragile at scale:** 7 of ~1,400 operator-days failed to fit or exploded, and are
-  dropped for every model so the comparison stays like-for-like.
+- **Like-for-like costs a few days.** 40 of 1,446 operator-days are dropped for every model: mostly
+  days where ARX lacked a complete yesterday or last week (daylight-saving days have 23 or 25 hours),
+  plus 7 where rolling SARIMA failed to fit or exploded.
 """)
     return c
 
@@ -1311,11 +1324,11 @@ print((pjm.groupby(pjm.index.year).regime.apply(lambda r: (r == 2).mean()) * 100
 **Takeaways:**
 - **On known data the method works:** means and stay-probabilities recovered, the hidden path matched on
   99.2% of steps, and the EM likelihood never decreased.
-- **ERCOT has a clean "stressed" regime:** about 15% of days, averaging twice the surprise of normal days.
+- **ERCOT has a clean "stressed" regime:** about 14% of days, averaging twice the surprise of normal days.
   It contains **every day of Uri and Elliott and all 30 most surprising days**, and the calendar shows it
   is mostly a **winter** phenomenon. Regimes are sticky (about 80% chance of staying put the next day),
   as stress should be.
-- **On PJM it's a broader state, not an event detector.** "Stressed" covers ~45% of days in every year,
+- **On PJM it's a broader state, not an event detector.** "Stressed" covers 40–56% of days each year,
   so it separates the harder half of the year from the easier half. It still gets the geography right:
   Elliott (east) is stressed, Uri (Texas) isn't. Same model, different grids, different meaning: name
   regimes by what their days look like, per grid.

@@ -38,10 +38,15 @@ All 8 lessons built and executed 2026-10-16 (headlines in README).
 - Known-event checks for lessons 4/8: Winter Storm Uri (Feb 2021), Winter Storm Elliott (Dec 2022).
 
 - Impossible values: PJM 2021-10-19 reports ~2.147e9 MW (≈2^31-1 overflow placeholder).
-  `decompose.hourly` turns <=0 and anything outside 0.25x-3x the 14-day median into gaps.
+  `decompose.hourly` turns <=0 and anything outside 0.25x-3x the TRAILING 14-day median into gaps,
+  interpolates gaps of <=6 h and leaves longer gaps fully missing.
+- Timestamps: EIA-930 stamps the END of each hour. `decompose.hourly` re-indexes to the hour START, so a
+  local day is 00:00-24:00 and `day_matrix` column k is the hour ending k+1 (fixed 2026-10-17; before
+  that every lesson 4-8 day started one hour early). Known residue: a <=6 h gap straddling a forecast
+  origin is interpolated with values after it (a few hours a year).
 - Operator forecast alignment: PJM and CISO forecasts are stamped 1 h early in EIA-930; `forecast.best_lag`
   picks the shift on the PREVIOUS year. CISO's forecast also measures something different at midday
-  (actual ~+25-30% above forecast at 12-15 h, every day): excluded from "beat the operator".
+  (actual ~+23-28% above forecast from 11:00 to 15:00, every day): excluded from "beat the operator".
 - Suspect forecast fields (lesson 3 output, results/suspect_forecast_bas.json): AEC, FPC, PSEI, SPA, WACM.
 
 ## Gotchas
@@ -51,6 +56,7 @@ All 8 lessons built and executed 2026-10-16 (headlines in README).
 - statsmodels/numpy in parallel: set OMP_NUM_THREADS=1 per process, or BLAS threads oversubscribe and
   a 4-minute job runs for 25+ minutes.
 - Rolling SARIMA occasionally fails (Lyapunov LinAlgError) or explodes while finite: `SarimaDayAhead`
-  refits once, rejects forecasts outside 0.5x-1.5x last week's range, else returns None (7 of ~1,400 days).
+  refits once, rejects forecasts outside 0.5x-1.5x last week's range, else returns None (7 of 1,446 operator-days; 40 days are dropped in all, mostly ARX lacking a complete
+  yesterday/last week around DST).
 - HMM EM is a pure-Python loop (~minutes for 2,500 days x restarts); keep restarts <= 4 in notebooks.
 - Never `pkill -f`/`pgrep -f` a pattern that appears in your own command line: it kills the shell.
