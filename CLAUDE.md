@@ -2,7 +2,7 @@
 
 SIADS 632 (UMich *Data Mining II*: streams, time series, sequences) revisited as one portfolio repo,
 merged with the "Classical Time Series Forecasting" backlog item (Project Checklist #4 items 3 + 4).
-Started 2026-10-16. Audience: general readers / recruiters (energy pivot); docs stay plain-language.
+Started 2026-10-16. Audience: general readers; docs stay plain-language.
 
 ## Run
 
